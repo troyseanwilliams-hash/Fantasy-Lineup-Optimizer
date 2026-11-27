@@ -2,6 +2,7 @@ import type { Express, Request } from "express";
 import type { Server } from "http";
 import { storage } from "./storage";
 import { registerPlayerConfiguration, configurationExpiry, resolveConfigurationOverrides } from "./player-configuration";
+import { registerEdgeFinder } from "./edge-finder";
 import { selectExposureLineups, assertLineupExposures, validateExposureBounds, mergeExposureMinimums, mergeExposureMaximums } from "./lineup-exposure";
 import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
 import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
@@ -11,7 +12,7 @@ import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { getPlatformConfig, ACTIVE_SPORTS, WORLD_CUP_ENABLED, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, assignPlayersToSlots, type Platform } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
 import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
 import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
@@ -401,6 +402,22 @@ export async function registerRoutes(
     } catch (error) { next(error); }
   });
   registerPlayerConfiguration(app, storage);
+  registerEdgeFinder(app, {
+    adminOnly: ADMIN_ONLY_FEATURES.edgeFinder,
+    isAdmin: async (req) => {
+      const userId = getSessionUserId(req);
+      if (!userId) return false;
+      return !!(await storage.getUser(userId))?.isAdmin;
+    },
+    getTier: async (req) => {
+      const userId = getSessionUserId(req);
+      if (!userId) return "guest";
+      const user = await storage.getUser(userId);
+      if (user?.isAdmin) return "pro";
+      const sub = await storage.getSubscription(userId);
+      return sub?.tier === "pro" ? "pro" : sub?.tier === "star" ? "star" : "free";
+    },
+  });
 
   const SITE_URL = "https://elitelineup.com";
   app.get("/robots.txt", (_req, res) => {

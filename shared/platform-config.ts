@@ -13,6 +13,13 @@ export const COMING_SOON_SPORTS: Sport[] = [];
 export const OFF_SEASON_SPORTS: Sport[] = ["MLB", "SOCCER"];
 /** World Cup-specific promotions, pages, and API responses are currently disabled. */
 export const WORLD_CUP_ENABLED = false;
+/**
+ * Test mode: features listed here are visible to admins only. New features ship as true,
+ * are tested on the live site by the admin, and are flipped to false only when approved to go live.
+ */
+export const ADMIN_ONLY_FEATURES = {
+  edgeFinder: true,
+} as const;
 /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
 export const FEATURE_VISIBILITY = {
   draftHub: false,
