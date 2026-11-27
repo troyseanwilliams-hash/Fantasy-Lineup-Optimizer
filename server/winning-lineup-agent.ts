@@ -4,6 +4,7 @@ import { getEasternToday } from "./balldontlie";
 import { fetchActualPointsForDate } from "./actual-points";
 import { getPlatformConfig, ACTIVE_SPORTS } from "@shared/platform-config";
 import { clearProfileCache } from "./historical-adjustments";
+import { selectSlateHistory } from "./winning-lineup-history";
 import type { Player, InsertWinningLineup } from "@shared/schema";
 
 const WIN_AGENT_SPORTS = ACTIVE_SPORTS.filter(s => !["GOLF", "SOCCER"].includes(s));
@@ -239,7 +240,7 @@ export async function analyzeCompletedSlate(sport: string, slateDate: string, pl
 
     // filter history by platform so FD/Yahoo analysis doesn't use DK salaries
     const history = await storage.getPlayerHistoryBySport(sport, 10000);
-    const allSlateRecords = history.filter(h => h.slateDate === slateDate && (h.platform === platform || !h.platform));
+    const allSlateRecords = selectSlateHistory(history, await storage.getSlates(), sport, platform, slateDate);
 
     const actualPointsMap = await fetchActualPointsForDate(sport, slateDate);
 

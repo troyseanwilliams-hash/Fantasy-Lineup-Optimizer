@@ -39,6 +39,7 @@ import NFLMMEOptimizer from "@/pages/NFLMMEOptimizer";
 import NFLDraft from "@/pages/NFLDraft";
 import Support from "@/pages/Support";
 import TopStacks from "@/pages/TopStacks";
+import EdgeFinder from "@/pages/EdgeFinder";
 import MmaOptimizer from "@/pages/MmaOptimizer";
 import Tracker from "@/pages/Tracker";
 import LateSwap from "@/pages/LateSwap";
@@ -90,6 +91,7 @@ function Router() {
           <Route path="/mma-optimizer" component={MmaOptimizer} />
           <Route path="/lineups" component={SavedLineups} />
           <Route path="/props" component={PropBets} />
+          <Route path="/edge-finder" component={EdgeFinder} />
           <Route path="/parlays" component={ParlayBuilder} />
           <Route path="/prizepicks" component={PrizePicksBuilder} />
           <Route path="/news/:sport" component={News} />

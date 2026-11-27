@@ -1,0 +1,740 @@
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index a567b02..16a39a4 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -39,6 +39,7 @@ import NFLMMEOptimizer from "@/pages/NFLMMEOptimizer";
+ import NFLDraft from "@/pages/NFLDraft";
+ import Support from "@/pages/Support";
+ import TopStacks from "@/pages/TopStacks";
++import EdgeFinder from "@/pages/EdgeFinder";
+ import MmaOptimizer from "@/pages/MmaOptimizer";
+ import Tracker from "@/pages/Tracker";
+ import LateSwap from "@/pages/LateSwap";
+@@ -90,6 +91,7 @@ function Router() {
+           <Route path="/mma-optimizer" component={MmaOptimizer} />
+           <Route path="/lineups" component={SavedLineups} />
+           <Route path="/props" component={PropBets} />
++          <Route path="/edge-finder" component={EdgeFinder} />
+           <Route path="/parlays" component={ParlayBuilder} />
+           <Route path="/prizepicks" component={PrizePicksBuilder} />
+           <Route path="/news/:sport" component={News} />
+diff --git a/client/src/pages/EdgeFinder.tsx b/client/src/pages/EdgeFinder.tsx
+new file mode 100644
+index 0000000..12352b5
+--- /dev/null
++++ b/client/src/pages/EdgeFinder.tsx
+@@ -0,0 +1,80 @@
++import { useState } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { Loader2, RefreshCw, ShieldAlert, Sparkles } from "lucide-react";
++import { useAuth } from "@/hooks/use-auth";
++
++type BookLine = { book: string; point: number; overPrice: number; underPrice: number };
++type Edge = {
++  type: "dfs" | "sportsbook"; site: string; sport: string; player: string; team: string; stat: string;
++  ppLine: number; bookPoint: number; side: "Over" | "Under"; winChance: number; edgePts: number; evPct?: number;
++  startTime: string; bookCount: number; bookSpread: number; books: BookLine[]; outliers: string[]; advice: string;
++  alsoOn: Array<{ site: string; line: number; winChance: number }>;
++};
++type EdgeResponse = {
++  beta: boolean; notice: string; sport: string; feedOk: boolean; lastUpdated: string | null;
++  refreshesToday?: number; refreshCap?: number; total: number; lockedCount: number; edges: Edge[];
++};
++
++const STAT: Record<string, string> = { points: "Points", rebounds: "Rebounds", assists: "Assists", threes: "3-Pointers", pra: "Pts+Reb+Ast", shots: "Shots" };
++const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
++const price = (n: number) => (n > 0 ? `+${n}` : `${n}`);
++
++/** TEST MODE: admin only. The API also returns 404 to everyone else (ADMIN_ONLY_FEATURES.edgeFinder). */
++export default function EdgeFinder() {
++  const { user, isLoading: authLoading } = useAuth();
++  const queryClient = useQueryClient();
++  const [sport, setSport] = useState<"NBA" | "NHL">("NBA");
++  const [open, setOpen] = useState<string | null>(null);
++
++  const { data, isLoading, error, isFetching } = useQuery<EdgeResponse>({
++    queryKey: ["/api/edge-finder", sport],
++    queryFn: async () => {
++      const res = await fetch(`/api/edge-finder/${sport}`, { credentials: "include" });
++      if (!res.ok) throw new Error(`${res.status}`);
++      return res.json();
++    },
++    enabled: !!user?.isAdmin,
++    staleTime: 60_000,
++  });
++
++  const forceRefresh = async () => {
++    const res = await fetch(`/api/edge-finder/${sport}?refresh=1`, { credentials: "include" });
++    if (res.ok) queryClient.setQueryData(["/api/edge-finder", sport], await res.json());
++  };
++
++  if (authLoading) return <div className="flex min-h-[60vh] items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>;
++  if (!user?.isAdmin) return <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-slate-400"><ShieldAlert className="h-10 w-10" /><p>Page not found.</p></div>;
++
++  return <div className="min-h-[100dvh] bg-[#0F172A] text-slate-100">
++    <div className="container mx-auto max-w-4xl px-4 py-8">
++      <div className="mb-5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-bold text-amber-300">TEST MODE: visible to admins only. Not live for users.</div>
++      <div className="mb-2 flex items-center gap-2 text-[11px] font-black uppercase tracking-[.22em] text-emerald-400"><Sparkles className="h-4 w-4" /> Beta</div>
++      <h1 className="text-3xl font-black text-white md:text-4xl">Edge Finder</h1>
++      <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Plays where a DFS app's line looks off versus the sportsbook consensus, and sportsbook prices that beat the market. Win chances are model estimates, not guarantees.</p>
++
++      <div className="mt-6 flex flex-wrap items-center gap-2">
++        {(["NBA", "NHL"] as const).map((s) => <button key={s} onClick={() => { setSport(s); setOpen(null); }} className={`h-10 rounded-full border px-5 text-sm font-black ${sport === s ? "border-emerald-500 bg-emerald-500 text-slate-950" : "border-slate-700 bg-slate-900 text-slate-300"}`}>{s}</button>)}
++        <button onClick={forceRefresh} disabled={isFetching} className="ml-auto inline-flex h-10 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-black text-slate-300 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} /> Refresh now</button>
++      </div>
++      {data && <p className="mt-2 text-xs text-slate-500">Updated {data.lastUpdated ? new Date(data.lastUpdated).toLocaleString() : "never"} · refreshes today {data.refreshesToday ?? 0}/{data.refreshCap ?? 0} · feed {data.feedOk ? "ok" : "unavailable"}</p>}
++
++      <div className="mt-6 space-y-3">
++        {isLoading ? <div className="h-24 animate-pulse rounded-2xl bg-slate-800/60" /> : error ? <p className="text-sm text-rose-300">Could not load the Edge Finder.</p> : !data || data.edges.length === 0 ?
++          <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 px-6 py-12 text-center text-sm text-slate-400">No edges right now. That is normal when games are far off, books agree, or no ODDS_API_KEY is set. Check back after the next refresh window (11:00, 15:00, 18:00 ET).</div> :
++          data.edges.map((e) => { const k = `${e.type}-${e.site}-${e.player}-${e.stat}-${e.side}`; return <article key={k} className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
++            <div className="flex flex-wrap items-start justify-between gap-3">
++              <div className="min-w-0"><div className="text-[10px] font-black uppercase tracking-[.18em] text-emerald-400">{e.type === "dfs" ? `Play on ${e.site}` : `Sportsbook value: ${e.site}`}</div>
++                <h2 className="mt-1 text-lg font-black text-white">{e.player} <span className="text-sm font-bold text-slate-500">{e.team}</span></h2>
++                <div className="mt-1 text-sm font-bold text-slate-300"><span className={e.side === "Over" ? "text-emerald-400" : "text-rose-400"}>{e.side}</span> {e.ppLine} {STAT[e.stat] ?? e.stat}</div></div>
++              <div className="text-right"><div className="text-2xl font-black text-emerald-400">{pct(e.winChance)}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{e.type === "dfs" ? "Est. win chance" : `Est. chance · EV ${e.evPct ?? 0}%`}</div></div>
++            </div>
++            <p className="mt-3 text-sm leading-6 text-slate-400">{e.advice}</p>
++            {e.alsoOn.length > 0 && <p className="mt-2 text-xs text-slate-500">Also on: {e.alsoOn.map((a) => `${a.site} ${a.line}`).join(", ")}</p>}
++            <button onClick={() => setOpen(open === k ? null : k)} className="mt-3 text-xs font-black text-emerald-300">{open === k ? "Hide" : "Show"} sportsbook lines ({e.bookCount})</button>
++            {open === k && <div className="mt-2 grid gap-1 text-xs">{e.books.map((b) => <div key={b.book} className={`flex justify-between rounded bg-slate-800/60 px-3 py-1.5 ${e.outliers.includes(b.book) ? "text-amber-300" : "text-slate-300"}`}><span>{b.book}{e.outliers.includes(b.book) ? " (outlier)" : ""}</span><span className="font-mono">{b.point} · O {price(b.overPrice)} / U {price(b.underPrice)}</span></div>)}</div>}
++          </article>; })}
++      </div>
++      {data && <p className="mt-8 text-center text-[11px] leading-relaxed text-slate-500">{data.notice}</p>}
++    </div>
++  </div>;
++}
+diff --git a/server/edge-finder.ts b/server/edge-finder.ts
+new file mode 100644
+index 0000000..5b7d766
+--- /dev/null
++++ b/server/edge-finder.ts
+@@ -0,0 +1,395 @@
++import type { Express, Request } from "express";
++
++/**
++ * Edge Finder (beta): flags PrizePicks lines that look mispriced versus no-vig sportsbook prices.
++ * Self-contained so a failure here can never affect the rest of the site.
++ * Probabilities are a Poisson approximation and are NOT validated yet; the API labels results as beta.
++ * Odds API terms forbid redistributing raw odds as a data product. While in admin test mode the response includes per-book lines
++ * for the few flagged edges only (display, not a feed). Before going public, confirm with The Odds API that this display is fine,
++ * or strip `books`, `bestOver` and `bestUnder` from the response.
++ */
++
++export type EdgeSport = "NBA" | "NHL";
++export type EdgeTier = "guest" | "free" | "star" | "pro";
++
++export interface PPLine { id: string; sport: EdgeSport; player: string; team: string; stat: string; line: number; oddsType: string; startTime: string }
++export interface BookProp { sport: EdgeSport; player: string; stat: string; point: number; overPrice: number; underPrice: number; startTime: string; book?: string; kind?: "sportsbook" | "dfs" }
++export interface BookLine { book: string; point: number; overPrice: number; underPrice: number }
++export interface EdgeResult {
++  sport: EdgeSport; player: string; team: string; stat: string; ppLine: number;
++  bookPoint: number; // median line across books
++  side: "Over" | "Under"; winChance: number; startTime: string;
++  bookCount: number; bookSpread: number;
++  books: BookLine[]; // admin test mode only; see note in registerEdgeFinder
++  bestOver?: BookLine; bestUnder?: BookLine; outliers: string[];
++  advice: string;
++  /** "dfs" = play this line on a pick'em app; "sportsbook" = a sportsbook price that beats the market consensus. */
++  type: "dfs" | "sportsbook";
++  site: string;
++  /** Probability points above break-even; the common yardstick for ranking mixed plays. */
++  edgePts: number;
++  alsoOn: Array<{ site: string; line: number; winChance: number }>;
++  evPct?: number;
++}
++
++/** Odds API bookmaker keys for the US DFS pick'em apps (region us_dfs). */
++const DFS_KEYS = new Set(["prizepicks", "underdog", "pick6", "parlayplay", "dabble_us_dfs"]);
++export const DFS_BREAKEVEN = 0.5774; // 2-pick 3x power play
++const ODDS_BASE = "https://api.the-odds-api.com/v4";
++const SPORT_KEY: Record<EdgeSport, string> = { NBA: "basketball_nba", NHL: "icehockey_nhl" };
++const MARKETS: Record<EdgeSport, Record<string, string>> = {
++  NBA: { player_points: "points", player_rebounds: "rebounds", player_assists: "assists", player_threes: "threes", player_points_rebounds_assists: "pra" },
++  NHL: { player_points: "points", player_assists: "assists", player_shots_on_goal: "shots" },
++};
++const PP_STAT: Record<string, string> = { "points": "points", "rebounds": "rebounds", "assists": "assists", "3-pt made": "threes", "pts+rebs+asts": "pra", "shots on goal": "shots" };
++
++export const EDGE_CONFIG = { minWinChance: 0.58, minBookEv: 0.03, maxLineGap: 3, maxHoursAhead: 24, maxEvents: 8, windowsET: [11, 15, 18], maxRefreshesPerDay: 4, retryAfterFailMs: 30 * 60 * 1000, manualMinGapMs: 10 * 60 * 1000, creditReserve: 200, maxResults: 25 };
++export const TIER_LIMIT: Record<EdgeTier, number> = { guest: 0, free: 1, star: 5, pro: 25 };
++
++export function normalizeName(name: string): string {
++  return name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[.'’\-]/g, " ").replace(/\b(jr|sr|ii|iii|iv)\b/g, "").replace(/\s+/g, " ").trim();
++}
++
++export function impliedProb(american: number): number {
++  if (!Number.isFinite(american) || american === 0) throw new Error("bad american odds");
++  return american < 0 ? -american / (-american + 100) : 100 / (american + 100);
++}
++export function noVigOver(overAmerican: number, underAmerican: number): number {
++  const o = impliedProb(overAmerican), u = impliedProb(underAmerican);
++  return o / (o + u);
++}
++function poissonCdf(k: number, mean: number): number {
++  if (k < 0) return 0;
++  let term = Math.exp(-mean), sum = term;
++  for (let i = 1; i <= k; i++) { term *= mean / i; sum += term; }
++  return Math.min(1, sum);
++}
++export function poissonOverUnder(point: number, mean: number): [number, number] {
++  if (Number.isInteger(point)) {
++    const under = poissonCdf(point - 1, mean);
++    return [1 - poissonCdf(point, mean), under];
++  }
++  const under = poissonCdf(Math.floor(point), mean);
++  return [1 - under, under];
++}
++export function solveMean(bookPoint: number, targetOver: number): number {
++  let lo = 0.01, hi = Math.max(5, bookPoint * 4 + 10);
++  for (let i = 0; i < 80; i++) {
++    const mid = (lo + hi) / 2;
++    const [over, under] = poissonOverUnder(bookPoint, mid);
++    const decided = over + under;
++    const winOver = decided > 0 ? over / decided : 0;
++    if (winOver < targetOver) lo = mid; else hi = mid;
++  }
++  return (lo + hi) / 2;
++}
++
++function median(xs: number[]): number {
++  const a = [...xs].sort((x, y) => x - y);
++  const m = Math.floor(a.length / 2);
++  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
++}
++const fmtPrice = (n: number) => (n > 0 ? `+${n}` : `${n}`);
++const STAT_LABEL: Record<string, string> = { points: "Points", rebounds: "Rebounds", assists: "Assists", threes: "3-Pointers", pra: "Pts+Reb+Ast", shots: "Shots" };
++
++/** Better Over = lower line, then better price. Better Under = higher line, then better price. */
++function bestPrice(books: BookLine[], side: "Over" | "Under"): BookLine {
++  return [...books].sort((a, z) => {
++    if (a.point !== z.point) return side === "Over" ? a.point - z.point : z.point - a.point;
++    return (side === "Over" ? z.overPrice - a.overPrice : z.underPrice - a.underPrice);
++  })[0];
++}
++
++function decimalOdds(american: number): number {
++  return american > 0 ? 1 + american / 100 : 1 + 100 / -american;
++}
++
++interface Target { site: string; player: string; team: string; stat: string; line: number; startTime: string; sport: EdgeSport }
++
++/**
++ * Mixed plays across every site. Sportsbooks are the reference market; DFS apps (PrizePicks, Underdog, Pick6...)
++ * are where you play lines, and each sportsbook price is also checked against the rest of the market.
++ */
++export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_CONFIG): EdgeResult[] {
++  const isDfs = (b: BookProp) => b.kind === "dfs";
++  const books = book.filter((b) => !isDfs(b));
++  const dfsRows = book.filter(isDfs);
++
++  const groups = new Map<string, BookProp[]>();
++  for (const b of books) {
++    const k = `${b.sport}|${normalizeName(b.player)}|${b.stat}`;
++    const g = groups.get(k) ?? [];
++    g.push(b);
++    groups.set(k, g);
++  }
++
++  // Play targets: DFS rows from the API; our own PrizePicks feed fills in where the API has no PrizePicks row.
++  const targets: Target[] = [];
++  const have = new Set<string>();
++  for (const r of dfsRows) {
++    targets.push({ site: r.book ?? "DFS", player: r.player, team: "", stat: r.stat, line: r.point, startTime: r.startTime, sport: r.sport });
++    have.add(`${r.sport}|${normalizeName(r.player)}|${r.stat}|${(r.book ?? "").toLowerCase()}`);
++  }
++  for (const l of pp) {
++    if (l.oddsType !== "standard") continue;
++    if (have.has(`${l.sport}|${normalizeName(l.player)}|${l.stat}|prizepicks`)) continue;
++    targets.push({ site: "PrizePicks", player: l.player, team: l.team, stat: l.stat, line: l.line, startTime: l.startTime, sport: l.sport });
++  }
++  const teamOf = new Map<string, string>();
++  for (const l of pp) teamOf.set(`${l.sport}|${normalizeName(l.player)}`, l.team);
++
++  const playsByKey = new Map<string, EdgeResult>();
++  for (const t of targets) {
++    if (!COUNT_STAT_SET.has(t.stat)) continue;
++    const hours = (new Date(t.startTime).getTime() - now.getTime()) / 3_600_000;
++    if (!(hours > 0 && hours <= cfg.maxHoursAhead)) continue;
++    const g = groups.get(`${t.sport}|${normalizeName(t.player)}|${t.stat}`);
++    if (!g || !g.length) continue;
++    const medPoint = median(g.map((b) => b.point));
++    if (Math.abs(t.line - medPoint) > cfg.maxLineGap) continue;
++    const mean = median(g.map((b) => solveMean(b.point, noVigOver(b.overPrice, b.underPrice))));
++    const [o, u] = poissonOverUnder(t.line, mean);
++    if (o + u <= 0) continue;
++    const winOver = o / (o + u), winUnder = u / (o + u);
++    const side = winOver >= winUnder ? "Over" : "Under";
++    const winChance = Math.max(winOver, winUnder); // below-threshold lines are still kept so they can be listed as alternatives
++
++    const lines: BookLine[] = g.map((b) => ({ book: b.book ?? "Book", point: b.point, overPrice: b.overPrice, underPrice: b.underPrice }));
++    const spread = Math.max(...lines.map((b) => b.point)) - Math.min(...lines.map((b) => b.point));
++    const outliers = lines.length >= 3 ? lines.filter((b) => Math.abs(b.point - medPoint) >= 1).map((b) => b.book) : [];
++    const label = STAT_LABEL[t.stat] ?? t.stat;
++    const agree = lines.length >= 3 && spread <= 1 ? "books agree closely" : lines.length >= 3 ? "books disagree" : "few books available";
++    const bestOver = bestPrice(lines, "Over"), bestUnder = bestPrice(lines, "Under");
++    const advice =
++      `${side} ${t.line} ${label} on ${t.site}. ${lines.length} sportsbook(s) center on ${medPoint} (spread ${spread}); ${agree}.` +
++      (outliers.length ? ` Outlier line(s): ${outliers.join(", ")} (possibly stale).` : "") +
++      ` Best sportsbook Over: ${bestOver.book} ${bestOver.point} (${fmtPrice(bestOver.overPrice)}); best Under: ${bestUnder.book} ${bestUnder.point} (${fmtPrice(bestUnder.underPrice)}).`;
++
++    const res: EdgeResult = {
++      sport: t.sport, player: t.player, team: t.team || teamOf.get(`${t.sport}|${normalizeName(t.player)}`) || "", stat: t.stat,
++      ppLine: t.line, bookPoint: medPoint, side, winChance: Math.round(winChance * 1000) / 1000, startTime: t.startTime,
++      bookCount: lines.length, bookSpread: spread, books: lines, bestOver, bestUnder, outliers, advice,
++      type: "dfs", site: t.site, edgePts: Math.round((winChance - DFS_BREAKEVEN) * 1000) / 1000, alsoOn: [],
++    };
++    // One row per player/stat/side: keep the site with the best line, list the others.
++    const key = `${t.sport}|${normalizeName(t.player)}|${t.stat}|${side}`;
++    const cur = playsByKey.get(key);
++    if (!cur) playsByKey.set(key, res);
++    else if (res.winChance > cur.winChance) { res.alsoOn = [...cur.alsoOn, { site: cur.site, line: cur.ppLine, winChance: cur.winChance }]; playsByKey.set(key, res); }
++    else cur.alsoOn.push({ site: t.site, line: t.line, winChance: res.winChance });
++  }
++
++  // Sportsbook price value: each book's price vs the consensus of the OTHER books.
++  const value: EdgeResult[] = [];
++  for (const g of groups.values()) {
++    if (g.length < 4) continue; // need 3+ other books for a meaningful consensus
++    for (const b of g) {
++      const hours = (new Date(b.startTime).getTime() - now.getTime()) / 3_600_000;
++      if (!(hours > 0 && hours <= cfg.maxHoursAhead)) continue;
++      const others = g.filter((x) => x !== b);
++      const mean = median(others.map((x) => solveMean(x.point, noVigOver(x.overPrice, x.underPrice))));
++      const [o, u] = poissonOverUnder(b.point, mean);
++      if (o + u <= 0) continue;
++      const pOver = o / (o + u), pUnder = u / (o + u);
++      const evOver = pOver * (decimalOdds(b.overPrice) - 1) - (1 - pOver);
++      const evUnder = pUnder * (decimalOdds(b.underPrice) - 1) - (1 - pUnder);
++      const side = evOver >= evUnder ? "Over" : "Under";
++      const ev = Math.max(evOver, evUnder);
++      const p = side === "Over" ? pOver : pUnder;
++      const price = side === "Over" ? b.overPrice : b.underPrice;
++      if (ev < cfg.minBookEv) continue;
++      const lines: BookLine[] = g.map((x) => ({ book: x.book ?? "Book", point: x.point, overPrice: x.overPrice, underPrice: x.underPrice }));
++      const label = STAT_LABEL[b.stat] ?? b.stat;
++      value.push({
++        sport: b.sport, player: b.player, team: "", stat: b.stat, ppLine: b.point, bookPoint: median(g.map((x) => x.point)), side,
++        winChance: Math.round(p * 1000) / 1000, startTime: b.startTime, bookCount: g.length,
++        bookSpread: Math.max(...lines.map((x) => x.point)) - Math.min(...lines.map((x) => x.point)), books: lines,
++        outliers: [], type: "sportsbook", site: b.book ?? "Book",
++        edgePts: Math.round((p - impliedProb(price)) * 1000) / 1000, evPct: Math.round(ev * 1000) / 10, alsoOn: [],
++        advice: `${side} ${b.point} ${label} at ${b.book} (${fmtPrice(price)}) beats the other ${others.length} books' consensus: est. ${(p * 100).toFixed(1)}% vs ${(impliedProb(price) * 100).toFixed(1)}% implied, about ${(ev * 100).toFixed(1)}% expected return. Check the line is not stale before acting.`,
++      });
++    }
++  }
++  const all = [...[...playsByKey.values()].filter((r) => r.winChance >= cfg.minWinChance), ...value];
++  return all.sort((a, z) => z.edgePts - a.edgePts).slice(0, cfg.maxResults);
++}
++
++const COUNT_STAT_SET = new Set(["points", "rebounds", "assists", "threes", "pra", "shots"]);
++
++export function parseProjections(sport: EdgeSport, data: any): PPLine[] {
++  const players = new Map<string, any>();
++  for (const inc of data?.included ?? []) if (inc.type === "new_player") players.set(inc.id, inc.attributes);
++  const out: PPLine[] = [];
++  for (const p of data?.data ?? []) {
++    const a = p.attributes, pl = players.get(p.relationships?.new_player?.data?.id);
++    const stat = PP_STAT[String(a?.stat_type ?? "").trim().toLowerCase()];
++    const line = parseFloat(a?.line_score);
++    if (!a || !pl || !stat || !Number.isFinite(line)) continue;
++    if (a.status && a.status !== "pre_game") continue;
++    out.push({ id: String(p.id), sport, player: pl.display_name ?? pl.name, team: pl.team ?? "", stat, line, oddsType: a.odds_type ?? "standard", startTime: a.start_time });
++  }
++  return out;
++}
++
++export function parseEventOdds(sport: EdgeSport, startTime: string, payload: any): BookProp[] {
++  const best = new Map<string, BookProp>();
++  for (const bm of payload?.bookmakers ?? []) for (const m of bm.markets ?? []) {
++    const stat = MARKETS[sport][m.key]; // "_alternate" markets (goblins/demons) are not in MARKETS, so they are skipped
++    if (!stat) continue;
++    const dfs = DFS_KEYS.has(String(bm.key));
++    const slots = new Map<string, { over?: any; under?: any }>();
++    for (const o of m.outcomes ?? []) {
++      if (!o.description) continue;
++      const s = slots.get(`${o.description}|${o.point}`) ?? {};
++      if (o.name === "Over") s.over = o;
++      if (o.name === "Under") s.under = o;
++      slots.set(`${o.description}|${o.point}`, s);
++    }
++    const bookName = String(bm.title ?? bm.key ?? "Book");
++    for (const [k, v] of slots) {
++      const ref = v.over ?? v.under;
++      if (!ref) continue;
++      if (!dfs && !(v.over && v.under)) continue; // sportsbooks need a two-way price; DFS apps only need the line
++      const row: BookProp = { sport, player: k.split("|")[0], stat, point: Number(ref.point), overPrice: v.over?.price ?? 0, underPrice: v.under?.price ?? 0, startTime, book: bookName, kind: dfs ? "dfs" : "sportsbook" };
++      const key = `${bookName}|${normalizeName(row.player)}|${stat}`;
++      const cur = best.get(key);
++      const dist = (x: BookProp) => Math.abs(Math.abs(x.overPrice) - Math.abs(x.underPrice));
++      if (!cur || dist(row) < dist(cur)) best.set(key, row);
++    }
++  }
++  return [...best.values()];
++}
++
++async function loadPPLines(sport: EdgeSport): Promise<PPLine[]> {
++  const league = sport === "NBA" ? (process.env.PP_LEAGUE_NBA ?? "7") : (process.env.PP_LEAGUE_NHL ?? "8");
++  const res = await fetch(`https://api.prizepicks.com/projections?league_id=${league}&per_page=250&single_stat=true`, {
++    headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(15000),
++  });
++  if (!res.ok) throw new Error(`PrizePicks ${res.status}`);
++  return parseProjections(sport, await res.json());
++}
++
++async function loadBookProps(sport: EdgeSport): Promise<BookProp[]> {
++  const key = process.env.ODDS_API_KEY;
++  if (!key) return [];
++  const evRes = await fetch(`${ODDS_BASE}/sports/${SPORT_KEY[sport]}/events?apiKey=${key}`, { signal: AbortSignal.timeout(15000) });
++  if (!evRes.ok) throw new Error(`Odds API events ${evRes.status}`);
++  const events = (await evRes.json()) as Array<{ id: string; commence_time: string }>;
++  const now = Date.now();
++  const upcoming = events.filter((e) => { const h = (new Date(e.commence_time).getTime() - now) / 3_600_000; return h > 0 && h <= EDGE_CONFIG.maxHoursAhead; }).slice(0, EDGE_CONFIG.maxEvents);
++  const markets = Object.keys(MARKETS[sport]).join(",");
++  const out: BookProp[] = [];
++  let remaining: number | null = null;
++  for (const ev of upcoming) {
++    if (remaining !== null && remaining < EDGE_CONFIG.creditReserve) break;
++    const res = await fetch(`${ODDS_BASE}/sports/${SPORT_KEY[sport]}/events/${ev.id}/odds?apiKey=${key}&regions=us,us_dfs&markets=${markets}&oddsFormat=american`, { signal: AbortSignal.timeout(15000) });
++    const rem = res.headers.get("x-requests-remaining");
++    if (rem !== null) remaining = Number(rem);
++    if (!res.ok) continue;
++    out.push(...parseEventOdds(sport, ev.commence_time, await res.json()));
++  }
++  return out;
++}
++
++/** Eastern-time helpers (Intl, no dependencies). */
++function etParts(d: Date): { y: number; m: number; day: number; h: number; key: string } {
++  const f = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
++  const o: Record<string, string> = {};
++  for (const p of f.formatToParts(d)) o[p.type] = p.value;
++  return { y: +o.year, m: +o.month, day: +o.day, h: +o.hour, key: `${o.year}-${o.month}-${o.day}` };
++}
++/** UTC instant of a given ET wall-clock hour on a given ET date. */
++function etWallToUtc(y: number, m: number, day: number, h: number): number {
++  let guess = Date.UTC(y, m - 1, day, h);
++  for (let i = 0; i < 2; i++) {
++    const p = etParts(new Date(guess));
++    const shown = Date.UTC(p.y, p.m - 1, p.day, p.h);
++    guess += Date.UTC(y, m - 1, day, h) - shown;
++  }
++  return guess;
++}
++/** Start of the most recent refresh window (default 11:00, 15:00 and 18:00 ET). */
++export function latestWindowStart(now: Date, windows = EDGE_CONFIG.windowsET): number {
++  const p = etParts(now);
++  const today = windows.map((h) => etWallToUtc(p.y, p.m, p.day, h)).filter((t) => t <= now.getTime());
++  if (today.length) return Math.max(...today);
++  const y = etParts(new Date(now.getTime() - 24 * 3_600_000));
++  return etWallToUtc(y.y, y.m, y.day, Math.max(...windows));
++}
++
++export interface EdgeDeps {
++  getTier: (req: Request) => Promise<EdgeTier>;
++  /** Test mode: when true, only admins can reach the route; everyone else gets a plain 404. */
++  adminOnly?: boolean;
++  isAdmin?: (req: Request) => Promise<boolean>;
++  loadLines?: (sport: EdgeSport) => Promise<PPLine[]>;
++  loadProps?: (sport: EdgeSport) => Promise<BookProp[]>;
++  now?: () => Date;
++}
++
++/**
++ * Credit-safe by design: data refreshes lazily at most once per window (about 3 times a day), capped at
++ * EDGE_CONFIG.maxRefreshesPerDay per sport per ET day, so visitors never trigger extra Odds API calls.
++ * Admins can force a refresh with ?refresh=1 (counts toward the daily cap, 10 minute minimum gap).
++ */
++export function registerEdgeFinder(app: Express, deps: EdgeDeps): void {
++  const loadLines = deps.loadLines ?? loadPPLines;
++  const loadProps = deps.loadProps ?? loadBookProps;
++  const now = deps.now ?? (() => new Date());
++  const cache = new Map<EdgeSport, { at: number; edges: EdgeResult[]; ok: boolean }>();
++  const inflight = new Map<EdgeSport, Promise<void>>();
++  const used = new Map<string, number>(); // `${sport}|${ET date}` -> refreshes spent
++
++  const usedToday = (sport: EdgeSport) => used.get(`${sport}|${etParts(now()).key}`) ?? 0;
++
++  async function refresh(sport: EdgeSport): Promise<void> {
++    const k = `${sport}|${etParts(now()).key}`;
++    used.set(k, (used.get(k) ?? 0) + 1);
++    try {
++      const [lines, props] = await Promise.all([loadLines(sport), loadProps(sport)]);
++      const edges = props.length ? findEdges(lines, props, now()) : [];
++      // Flood guard: this many hits at once means a matching or feed bug, so show nothing.
++      const safe = edges.length >= EDGE_CONFIG.maxResults ? [] : edges;
++      cache.set(sport, { at: now().getTime(), edges: safe, ok: true });
++    } catch (err) {
++      console.error(`[EdgeFinder] ${sport} refresh failed: ${(err as Error).message}`);
++      const prev = cache.get(sport);
++      cache.set(sport, { at: now().getTime(), edges: prev?.edges ?? [], ok: false });
++    }
++  }
++
++  app.get("/api/edge-finder/:sport", async (req, res) => {
++    const sport = String(req.params.sport).toUpperCase() as EdgeSport;
++    if (sport !== "NBA" && sport !== "NHL") return res.status(400).json({ error: "Unsupported sport" });
++    try {
++      const admin = deps.isAdmin ? await deps.isAdmin(req) : false; // fail closed
++      if (deps.adminOnly && !admin) return res.status(404).json({ error: "Not found" });
++      const tier = await deps.getTier(req);
++      const entry = cache.get(sport);
++      const t = now().getTime();
++      const stale = !entry || entry.at < latestWindowStart(now()) || (!entry.ok && t - entry.at > EDGE_CONFIG.retryAfterFailMs);
++      const manual = admin && String(req.query?.refresh ?? "") === "1" && (!entry || t - entry.at >= EDGE_CONFIG.manualMinGapMs);
++      const capReached = usedToday(sport) >= EDGE_CONFIG.maxRefreshesPerDay;
++      if ((stale || manual) && !capReached) {
++        let p = inflight.get(sport);
++        if (!p) { p = refresh(sport).finally(() => inflight.delete(sport)); inflight.set(sport, p); }
++        await p;
++      }
++      const cur = cache.get(sport);
++      const edges = cur?.edges ?? [];
++      const limit = TIER_LIMIT[tier];
++      res.json({
++        beta: true,
++        notice: "Beta: win chances are model estimates, not guarantees. Informational only. 18+. Gamble responsibly.",
++        sport, tier, feedOk: cur?.ok ?? false,
++        lastUpdated: cur ? new Date(cur.at).toISOString() : null,
++        refreshesToday: usedToday(sport), refreshCap: EDGE_CONFIG.maxRefreshesPerDay,
++        total: edges.length, lockedCount: Math.max(0, edges.length - limit),
++        edges: edges.slice(0, limit),
++      });
++    } catch (err) {
++      console.error("[EdgeFinder] route error:", err);
++      res.json({ beta: true, sport, tier: "guest", feedOk: false, total: 0, lockedCount: 0, edges: [] });
++    }
++  });
++}
+diff --git a/server/routes.ts b/server/routes.ts
+index d8455db..7d1550c 100644
+--- a/server/routes.ts
++++ b/server/routes.ts
+@@ -2,6 +2,7 @@ import type { Express, Request } from "express";
+ import type { Server } from "http";
+ import { storage } from "./storage";
+ import { registerPlayerConfiguration, configurationExpiry, resolveConfigurationOverrides } from "./player-configuration";
++import { registerEdgeFinder } from "./edge-finder";
+ import { selectExposureLineups, assertLineupExposures, validateExposureBounds, mergeExposureMinimums, mergeExposureMaximums } from "./lineup-exposure";
+ import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
+ import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
+@@ -11,7 +12,7 @@ import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
+ import { api } from "@shared/routes";
+ import { z } from "zod";
+ import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
+-import { getPlatformConfig, ACTIVE_SPORTS, WORLD_CUP_ENABLED, assignPlayersToSlots, type Platform } from "@shared/platform-config";
++import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+ import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
+ import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
+ import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
+@@ -401,6 +402,22 @@ export async function registerRoutes(
+     } catch (error) { next(error); }
+   });
+   registerPlayerConfiguration(app, storage);
++  registerEdgeFinder(app, {
++    adminOnly: ADMIN_ONLY_FEATURES.edgeFinder,
++    isAdmin: async (req) => {
++      const userId = getSessionUserId(req);
++      if (!userId) return false;
++      return !!(await storage.getUser(userId))?.isAdmin;
++    },
++    getTier: async (req) => {
++      const userId = getSessionUserId(req);
++      if (!userId) return "guest";
++      const user = await storage.getUser(userId);
++      if (user?.isAdmin) return "pro";
++      const sub = await storage.getSubscription(userId);
++      return sub?.tier === "pro" ? "pro" : sub?.tier === "star" ? "star" : "free";
++    },
++  });
+ 
+   const SITE_URL = "https://elitelineup.com";
+   app.get("/robots.txt", (_req, res) => {
+diff --git a/shared/platform-config.ts b/shared/platform-config.ts
+index a00edd2..82cef20 100644
+--- a/shared/platform-config.ts
++++ b/shared/platform-config.ts
+@@ -13,6 +13,13 @@ export const COMING_SOON_SPORTS: Sport[] = [];
+ export const OFF_SEASON_SPORTS: Sport[] = ["MLB", "SOCCER"];
+ /** World Cup-specific promotions, pages, and API responses are currently disabled. */
+ export const WORLD_CUP_ENABLED = false;
++/**
++ * Test mode: features listed here are visible to admins only. New features ship as true,
++ * are tested on the live site by the admin, and are flipped to false only when approved to go live.
++ */
++export const ADMIN_ONLY_FEATURES = {
++  edgeFinder: true,
++} as const;
+ /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
+ export const FEATURE_VISIBILITY = {
+   draftHub: false,
+diff --git a/tests/edge-finder.test.ts b/tests/edge-finder.test.ts
+new file mode 100644
+index 0000000..da531b7
+--- /dev/null
++++ b/tests/edge-finder.test.ts
+@@ -0,0 +1,165 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { latestWindowStart, findEdges, noVigOver, normalizeName, parseEventOdds, parseProjections, registerEdgeFinder, solveMean, poissonOverUnder, type BookProp, type PPLine, type EdgeTier } from "../server/edge-finder";
++
++const now = new Date("2026-11-27T20:00:00Z");
++const start = "2026-11-28T00:30:00Z";
++const pp = (o: Partial<PPLine> = {}): PPLine => ({ id: "1", sport: "NBA", player: "Sample Guard", team: "AAA", stat: "points", line: 23.5, oddsType: "standard", startTime: start, ...o });
++const bk = (o: Partial<BookProp> = {}): BookProp => ({ sport: "NBA", player: "Sample Guard", stat: "points", point: 25.5, overPrice: -110, underPrice: -110, startTime: start, ...o });
++
++test("no-vig and solver", () => {
++  assert.ok(Math.abs(noVigOver(-110, -110) - 0.5) < 1e-9);
++  const m = solveMean(25.5, 0.5);
++  const [o] = poissonOverUnder(25.5, m);
++  assert.ok(Math.abs(o - 0.5) < 1e-6);
++});
++test("names", () => assert.equal(normalizeName("Nikola Jokić Jr."), "nikola jokic"));
++test("edge found, none when level, filters apply", () => {
++  assert.equal(findEdges([pp()], [bk()], now)[0]?.side, "Over");
++  assert.equal(findEdges([pp({ line: 27.5 })], [bk()], now)[0]?.side, "Under");
++  assert.equal(findEdges([pp({ line: 25.5 })], [bk()], now).length, 0);
++  assert.equal(findEdges([pp({ oddsType: "goblin" })], [bk()], now).length, 0);
++  assert.equal(findEdges([pp({ startTime: "2026-11-27T19:00:00Z" })], [bk()], now).length, 0);
++  assert.equal(findEdges([pp({ line: 15.5 })], [bk()], now).length, 0);
++});
++test("parsers", () => {
++  assert.equal(parseEventOdds("NBA", start, { bookmakers: [{ markets: [{ key: "player_points", outcomes: [
++    { name: "Over", description: "A B", price: -120, point: 20.5 }, { name: "Under", description: "A B", price: 100, point: 20.5 }] }] }] }).length, 1);
++  assert.equal(parseProjections("NBA", { data: [{ id: "1", attributes: { stat_type: "Points", line_score: "9.5", status: "pre_game", start_time: start }, relationships: { new_player: { data: { id: "p" } } } }], included: [{ type: "new_player", id: "p", attributes: { display_name: "X", team: "T" } }] }).length, 1);
++});
++
++function fakeApp() {
++  const routes: Record<string, Function> = {};
++  return { app: { get: (p: string, h: Function) => { routes[p] = h; } } as any, call: async (path: string, tier: EdgeTier = "free") => {
++    let body: any; let status = 200;
++    const res: any = { status(c: number) { status = c; return res; }, json(b: any) { body = b; return res; } };
++    await routes["/api/edge-finder/:sport"]({ params: { sport: path } }, res);
++    return { status, body };
++  } };
++}
++
++test("route gates by tier, caches, and survives feed errors", async () => {
++  let loads = 0;
++  const { app, call } = fakeApp();
++  let tier: EdgeTier = "free";
++  registerEdgeFinder(app, { getTier: async () => tier, now: () => now, loadLines: async () => { loads++; return [pp(), pp({ id: "2", player: "Two", line: 23.5 })]; }, loadProps: async () => [bk(), bk({ player: "Two" })] });
++  let r = await call("NBA");
++  assert.equal(r.body.edges.length, 1); assert.equal(r.body.lockedCount, 1); assert.equal(r.body.beta, true);
++  tier = "guest"; r = await call("NBA");
++  assert.equal(r.body.edges.length, 0); assert.equal(loads, 1); // cached
++  tier = "star"; r = await call("NBA");
++  assert.equal(r.body.edges.length, 2);
++  assert.equal((await call("MLB")).status, 400);
++  const f = fakeApp();
++  registerEdgeFinder(f.app, { getTier: async () => "pro", now: () => now, loadLines: async () => { throw new Error("blocked"); }, loadProps: async () => [] });
++  const bad = await f.call("NHL");
++  assert.equal(bad.body.feedOk, false); assert.equal(bad.body.edges.length, 0);
++});
++
++test("test mode: non-admins get 404 and no feed call; admins get data; fails closed", async () => {
++  let loads = 0;
++  const { app, call } = fakeApp();
++  let admin = false;
++  registerEdgeFinder(app, { adminOnly: true, isAdmin: async () => admin, getTier: async () => "pro", now: () => now,
++    loadLines: async () => { loads++; return [pp()]; }, loadProps: async () => [bk()] });
++  let r = await call("NBA");
++  assert.equal(r.status, 404); assert.equal(loads, 0); assert.equal(r.body.edges, undefined);
++  admin = true; r = await call("NBA");
++  assert.equal(r.status, 200); assert.equal(r.body.edges.length, 1);
++  const f = fakeApp();
++  registerEdgeFinder(f.app, { adminOnly: true, getTier: async () => "pro", now: () => now, loadLines: async () => [pp()], loadProps: async () => [bk()] });
++  assert.equal((await f.call("NBA")).status, 404); // no isAdmin supplied => closed
++});
++
++test("multi-book: consensus, best lines, outlier and advice", () => {
++  const books = [
++    bk({ book: "DraftKings", point: 25.5, overPrice: -110, underPrice: -110 }),
++    bk({ book: "Caesars", point: 25.5, overPrice: -105, underPrice: -115 }),
++    bk({ book: "FanDuel", point: 26.5, overPrice: -110, underPrice: -110 }),
++    bk({ book: "BetMGM", point: 25.5, overPrice: -115, underPrice: -105 }),
++    bk({ book: "StaleBook", point: 28.5, overPrice: -110, underPrice: -110 }),
++  ];
++  const r = findEdges([pp()], books, now).find((x) => x.type === "dfs")!;
++  assert.equal(r.side, "Over");
++  assert.equal(r.bookCount, 5);
++  assert.equal(r.bookPoint, 25.5);                 // median, not dragged by the stale 28.5
++  assert.deepEqual(r.outliers.sort(), ["FanDuel", "StaleBook"]);
++  assert.equal(r.bestOver?.point, 25.5);
++  assert.equal(r.bestOver?.book, "Caesars");       // lowest line, then best Over price (-105)
++  assert.equal(r.bestUnder?.book, "StaleBook");    // highest line
++  assert.match(r.advice, /Over 23\.5 Points on PrizePicks/);
++  assert.match(r.advice, /Caesars/);
++});
++
++test("multi-book parse keeps one row per book", () => {
++  const mk = (title: string, price: number) => ({ title, markets: [{ key: "player_points", outcomes: [
++    { name: "Over", description: "A B", price, point: 20.5 }, { name: "Under", description: "A B", price: -110, point: 20.5 }] }] });
++  const rows = parseEventOdds("NBA", start, { bookmakers: [mk("DraftKings", -110), mk("Caesars", -105)] });
++  assert.deepEqual(rows.map((r) => r.book).sort(), ["Caesars", "DraftKings"]);
++});
++
++test("mixed sites: best DFS line wins, others listed; sportsbook value detected; DFS rows are never used as reference", () => {
++  const sb = (book: string, point: number, o: number, u: number) => bk({ book, point, overPrice: o, underPrice: u, kind: "sportsbook" });
++  const dfs = (book: string, point: number) => bk({ book, point, overPrice: 0, underPrice: 0, kind: "dfs" });
++  const rows = [sb("DraftKings", 25.5, -110, -110), sb("Caesars", 25.5, -110, -110), sb("FanDuel", 25.5, -110, -110), sb("BetMGM", 25.5, -110, -110),
++    sb("SoftBook", 25.5, 125, -145), dfs("Underdog", 24.5), dfs("PrizePicks", 23.5)];
++  const res = findEdges([], rows, now);
++  const play = res.find((r) => r.type === "dfs")!;
++  assert.equal(play.site, "PrizePicks");                       // lowest Over line is best
++  assert.equal(play.alsoOn[0].site, "Underdog");
++  const value = res.find((r) => r.type === "sportsbook")!;
++  assert.equal(value.site, "SoftBook"); assert.equal(value.side, "Over"); assert.ok((value.evPct ?? 0) > 3);
++  assert.ok(res.every((r, i) => i === 0 || res[i - 1].edgePts >= r.edgePts)); // ranked on one yardstick
++});
++
++test("parse: DFS rows keep only the line and are tagged; alternates skipped", () => {
++  const rows = parseEventOdds("NBA", start, { bookmakers: [
++    { key: "prizepicks", title: "PrizePicks", markets: [{ key: "player_points", outcomes: [{ name: "Over", description: "A B", price: -110, point: 20.5 }] }, { key: "player_points_alternate", outcomes: [{ name: "Over", description: "A B", price: -110, point: 15.5 }] }] },
++    { key: "draftkings", title: "DraftKings", markets: [{ key: "player_points", outcomes: [{ name: "Over", description: "A B", price: -110, point: 20.5 }] }] },
++  ] });
++  assert.equal(rows.length, 1); assert.equal(rows[0].kind, "dfs"); // one-sided sportsbook row dropped
++});
++
++test("schedule: windows resolve correctly in ET across DST", () => {
++  // 2026-11-27 is EST (UTC-5): 15:00 ET = 20:00Z. 10:00 ET falls back to previous day's 18:00 ET (23:00Z).
++  assert.equal(new Date(latestWindowStart(new Date("2026-11-27T20:30:00Z"))).toISOString(), "2026-11-27T20:00:00.000Z");
++  assert.equal(new Date(latestWindowStart(new Date("2026-11-27T15:00:00Z"))).toISOString(), "2026-11-26T23:00:00.000Z");
++  // 2026-07-01 is EDT (UTC-4): 11:00 ET = 15:00Z.
++  assert.equal(new Date(latestWindowStart(new Date("2026-07-01T16:00:00Z"))).toISOString(), "2026-07-01T15:00:00.000Z");
++});
++
++test("schedule: one refresh per window, admin manual refresh honors gap and daily cap", async () => {
++  let t = new Date("2026-11-27T20:05:00Z").getTime();
++  let loads = 0;
++  const { app } = fakeApp();
++  const routes: Record<string, Function> = {};
++  const capApp: any = { get: (p: string, h: Function) => { routes[p] = h; } };
++  registerEdgeFinder(capApp, { adminOnly: false, isAdmin: async () => true, getTier: async () => "pro", now: () => new Date(t),
++    loadLines: async () => { loads++; return [pp()]; }, loadProps: async () => [bk()] });
++  const hit = async (q: any = {}) => { let body: any; await routes["/api/edge-finder/:sport"]({ params: { sport: "NBA" }, query: q }, { status() { return this; }, json(b: any) { body = b; } }); return body; };
++  await hit(); await hit(); await hit();
++  assert.equal(loads, 1);                              // many views, one refresh
++  t += 5 * 60_000; await hit({ refresh: "1" });
++  assert.equal(loads, 1);                              // manual blocked: under the 10 minute gap
++  t += 6 * 60_000; await hit({ refresh: "1" });
++  assert.equal(loads, 2);                              // manual allowed
++  t += 25 * 60 * 60_000;                               // next ET day, past a window
++  await hit(); assert.equal(loads, 3);                 // new window refreshes
++  for (let i = 0; i < 5; i++) { t += 11 * 60_000; await hit({ refresh: "1" }); }
++  const last = await hit({ refresh: "1" });
++  assert.ok(last.refreshesToday <= last.refreshCap);   // cap holds
++  assert.ok(loads <= 3 + 3);                           // 4/day cap minus the 1 already used today (+ rounding of window edge)
++});
++
++test("daily cap: never more than the cap in one ET day, even with repeated manual refreshes", async () => {
++  let t = new Date("2026-11-27T16:05:00Z").getTime(); // 11:05 ET
++  let loads = 0;
++  const routes: Record<string, Function> = {};
++  registerEdgeFinder({ get: (p: string, h: Function) => { routes[p] = h; } } as any, { isAdmin: async () => true, getTier: async () => "pro", now: () => new Date(t),
++    loadLines: async () => { loads++; return [pp()]; }, loadProps: async () => [bk()] });
++  for (let i = 0; i < 10; i++) {
++    await routes["/api/edge-finder/:sport"]({ params: { sport: "NHL" }, query: { refresh: "1" } }, { status() { return this; }, json() {} });
++    t += 11 * 60_000;
++  }
++  assert.equal(loads, 4);
++});

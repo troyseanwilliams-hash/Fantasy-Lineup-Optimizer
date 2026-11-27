@@ -5,11 +5,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearch } from "wouter";
-import { Lock, Crown, Zap, ArrowUpRight, ArrowDownRight, ExternalLink, Trophy, Activity, Target, Dribbble, Clock, Star, Flame, Flag, TrendingUp, Shield, Sparkles } from "lucide-react";
+import { Lock, Crown, Zap, ArrowUpRight, ArrowDownRight, Trophy, Activity, Target, Dribbble, Clock, Star, Flame, Flag, TrendingUp, Shield, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { ACTIVE_SPORTS } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@/lib/game-info";
-import { AFFILIATE_LINKS, AFFILIATE_PROMOS } from "@shared/affiliate-config";
 import { usePageMeta } from "@/hooks/use-page-meta";
 
 const SPORT_LOGO_PATH: Record<string, string> = {
@@ -84,113 +83,6 @@ interface PropsResponse {
   totalCount: number;
   lockedCount?: number;
   maxPerSport: number;
-}
-
-function SportAffiliateBanner({ sport }: { sport: string }) {
-  const promo = AFFILIATE_PROMOS[sport];
-  if (!promo) return null;
-
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6" data-testid={`affiliate-banner-${sport.toLowerCase()}`}>
-      <a
-        href={AFFILIATE_LINKS.draftkings.sportsbook.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="block"
-        data-testid={`affiliate-dk-sportsbook-${sport.toLowerCase()}`}
-      >
-        <div className="bg-gradient-to-r from-emerald-900/40 to-emerald-800/20 border border-emerald-700/30 rounded-xl p-4 transition-all hover-elevate">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center">
-                <span className="text-emerald-400 font-black text-xs">DK</span>
-              </div>
-              <div>
-                <p className="text-xs font-black text-emerald-400 uppercase tracking-wider">DraftKings Sportsbook</p>
-                <p className="text-[11px] text-slate-400">Place {sport} prop bets</p>
-              </div>
-            </div>
-            <ExternalLink className="w-4 h-4 text-emerald-500/50" />
-          </div>
-          <p className="text-xs text-slate-300">{promo.dk}</p>
-        </div>
-      </a>
-      <a
-        href={AFFILIATE_LINKS.fanduel.sportsbook.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="block"
-        data-testid={`affiliate-fd-sportsbook-${sport.toLowerCase()}`}
-      >
-        <div className="bg-gradient-to-r from-blue-900/40 to-blue-800/20 border border-blue-700/30 rounded-xl p-4 transition-all hover-elevate">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-blue-500/20 flex items-center justify-center">
-                <span className="text-blue-400 font-black text-xs">FD</span>
-              </div>
-              <div>
-                <p className="text-xs font-black text-blue-400 uppercase tracking-wider">FanDuel Sportsbook</p>
-                <p className="text-[11px] text-slate-400">Place {sport} prop bets</p>
-              </div>
-            </div>
-            <ExternalLink className="w-4 h-4 text-blue-500/50" />
-          </div>
-          <p className="text-xs text-slate-300">{promo.fd}</p>
-        </div>
-      </a>
-    </div>
-  );
-}
-
-function DfsAffiliateBanner() {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-10" data-testid="affiliate-dfs-banner">
-      <a
-        href={AFFILIATE_LINKS.draftkings.dfs.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="block"
-        data-testid="affiliate-dk-dfs"
-      >
-        <div className="bg-gradient-to-r from-emerald-900/30 to-slate-900/50 border border-emerald-700/20 rounded-xl p-5 transition-all hover-elevate">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 flex items-center justify-center">
-                <span className="text-emerald-400 font-black text-sm">DK</span>
-              </div>
-              <div>
-                <p className="text-sm font-black text-white">{AFFILIATE_LINKS.draftkings.dfs.label}</p>
-                <p className="text-xs text-slate-400">{AFFILIATE_LINKS.draftkings.dfs.description}</p>
-              </div>
-            </div>
-            <ExternalLink className="w-4 h-4 text-emerald-500/50" />
-          </div>
-        </div>
-      </a>
-      <a
-        href={AFFILIATE_LINKS.fanduel.dfs.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="block"
-        data-testid="affiliate-fd-dfs"
-      >
-        <div className="bg-gradient-to-r from-blue-900/30 to-slate-900/50 border border-blue-700/20 rounded-xl p-5 transition-all hover-elevate">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/20 flex items-center justify-center">
-                <span className="text-blue-400 font-black text-sm">FD</span>
-              </div>
-              <div>
-                <p className="text-sm font-black text-white">{AFFILIATE_LINKS.fanduel.dfs.label}</p>
-                <p className="text-xs text-slate-400">{AFFILIATE_LINKS.fanduel.dfs.description}</p>
-              </div>
-            </div>
-            <ExternalLink className="w-4 h-4 text-blue-500/50" />
-          </div>
-        </div>
-      </a>
-    </div>
-  );
 }
 
 function getConfidenceTier(confidence: number): "gold" | "bronze" | "standard" {
@@ -598,8 +490,6 @@ export default function PropBets() {
         </div>
       </div>
 
-      <DfsAffiliateBanner />
-
       {ACTIVE_SPORTS.map(sport => {
         const sportProps = propsBySport[sport] || [];
         const hasContent = sportProps.length > 0 || isGuest || (!isPro && lockedPerSport > 0);
@@ -616,8 +506,6 @@ export default function PropBets() {
                 </Badge>
               )}
             </div>
-
-            <SportAffiliateBanner sport={sport} />
 
             {sportProps.length === 0 && !isGuest && isPro ? (
               <div className="py-10 text-center bg-slate-800/20 rounded-2xl border border-dashed border-slate-800/50 mb-6">
@@ -795,8 +683,7 @@ export default function PropBets() {
       )}
 
       <div className="border-t border-slate-800 pt-8 mt-4">
-        <p className="text-[11px] text-slate-400 text-center max-w-2xl mx-auto leading-relaxed" data-testid="affiliate-disclaimer">
-          Affiliate Disclosure: EliteLineup AI may earn a commission from links to DraftKings and FanDuel.
+        <p className="text-[11px] text-slate-400 text-center max-w-2xl mx-auto leading-relaxed" data-testid="responsible-gambling-notice">
           Must be 21+ and present in states where DFS/sports betting is legal. Please play responsibly.
           If you or someone you know has a gambling problem, call 1-800-GAMBLER.
         </p>

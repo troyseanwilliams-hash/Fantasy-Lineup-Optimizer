@@ -7349,13 +7349,21 @@ async function generateFallbackPropsFromDK(sports: string[], date: string): Prom
   return props;
 }
 
+// The scheduler calls generateDailyProps every hour. Hitting The Odds API that often burns the credit quota,
+// and once it is empty the page used to go blank. Refresh from the API at most every 6 hours and keep
+// existing props whenever a refresh produces nothing.
+let lastPropsApiFetchAt = 0;
+const PROPS_API_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
 export async function generateDailyProps(date: string) {
-  await storage.clearPropsByDate(date);
-  
+  const existingProps = await storage.getPropsByDate(date);
+  if (existingProps.length > 0 && Date.now() - lastPropsApiFetchAt < PROPS_API_MIN_INTERVAL_MS) return;
+
   const allProps: InsertProp[] = [];
   const apiKey = process.env.ODDS_API_KEY;
 
   if (apiKey) {
+    lastPropsApiFetchAt = Date.now();
     console.log("[Props] Fetching real prop data from The Odds API...");
     const sportsFetched: string[] = [];
 
@@ -7430,8 +7438,11 @@ export async function generateDailyProps(date: string) {
   }
 
   if (allProps.length > 0) {
+    await storage.clearPropsByDate(date); // only replace once we have new data
     await storage.bulkCreateProps(allProps);
     console.log(`[Props] Saved ${allProps.length} props for ${date}`);
+  } else if (existingProps.length > 0) {
+    console.warn(`[Props] Refresh produced no props for ${date}; keeping ${existingProps.length} existing props`);
   }
 }
 

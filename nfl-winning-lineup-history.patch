@@ -1,0 +1,96 @@
+diff --git a/server/winning-lineup-agent.ts b/server/winning-lineup-agent.ts
+index 00b1378..5e272dc 100644
+--- a/server/winning-lineup-agent.ts
++++ b/server/winning-lineup-agent.ts
+@@ -4,6 +4,7 @@ import { getEasternToday } from "./balldontlie";
+ import { fetchActualPointsForDate } from "./actual-points";
+ import { getPlatformConfig, ACTIVE_SPORTS } from "@shared/platform-config";
+ import { clearProfileCache } from "./historical-adjustments";
++import { selectSlateHistory } from "./winning-lineup-history";
+ import type { Player, InsertWinningLineup } from "@shared/schema";
+ 
+ const WIN_AGENT_SPORTS = ACTIVE_SPORTS.filter(s => !["GOLF", "SOCCER"].includes(s));
+@@ -239,7 +240,7 @@ export async function analyzeCompletedSlate(sport: string, slateDate: string, pl
+ 
+     // filter history by platform so FD/Yahoo analysis doesn't use DK salaries
+     const history = await storage.getPlayerHistoryBySport(sport, 10000);
+-    const allSlateRecords = history.filter(h => h.slateDate === slateDate && (h.platform === platform || !h.platform));
++    const allSlateRecords = selectSlateHistory(history, await storage.getSlates(), sport, platform, slateDate);
+ 
+     const actualPointsMap = await fetchActualPointsForDate(sport, slateDate);
+ 
+diff --git a/server/winning-lineup-history.ts b/server/winning-lineup-history.ts
+new file mode 100644
+index 0000000..2cbdbf6
+--- /dev/null
++++ b/server/winning-lineup-history.ts
+@@ -0,0 +1,29 @@
++/**
++ * Picks the player-history rows that belong to a completed slate.
++ *
++ * History snapshots are stamped with the date the slate was LOADED, not the date the games were played.
++ * NBA/NHL slates load the same day, so those match. NFL slates load days before Sunday kickoff, so a
++ * strict slateDate match found nothing and the winning-lineup agent fell back to a thin ESPN-only pool
++ * (default position WR for everyone), which cannot form a valid NFL lineup, so nothing was stored.
++ * Here a row also matches when its slate's kickoff date (Eastern) is the game date.
++ */
++export interface HistoryRow { slateDate: string; slateId?: number | null; platform?: string | null }
++export interface SlateRow { id: number; sport: string; platform: string; startTime: string | Date }
++
++export const easternDay = (value: string | Date): string =>
++  new Date(value).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
++
++export function selectSlateHistory<H extends HistoryRow>(
++  history: H[],
++  slates: SlateRow[],
++  sport: string,
++  platform: string,
++  gameDate: string,
++): H[] {
++  const slateIds = new Set(
++    slates.filter((s) => s.sport === sport && s.platform === platform && easternDay(s.startTime) === gameDate).map((s) => s.id),
++  );
++  return history.filter(
++    (h) => (h.slateDate === gameDate || (h.slateId != null && slateIds.has(h.slateId))) && (h.platform === platform || !h.platform),
++  );
++}
+diff --git a/tests/winning-lineup-history.test.ts b/tests/winning-lineup-history.test.ts
+new file mode 100644
+index 0000000..34c0b0d
+--- /dev/null
++++ b/tests/winning-lineup-history.test.ts
+@@ -0,0 +1,34 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { selectSlateHistory } from "../server/winning-lineup-history";
++
++const slates = [
++  { id: 1, sport: "NFL", platform: "draftkings", startTime: "2026-11-29T18:00:00Z" },   // Sunday 1pm ET
++  { id: 2, sport: "NFL", platform: "draftkings", startTime: "2026-12-01T01:15:00Z" },   // Monday 8:15pm ET (Tuesday UTC)
++  { id: 3, sport: "NBA", platform: "draftkings", startTime: "2026-11-29T23:00:00Z" },
++];
++
++test("NFL history stamped with the load date still matches the game date via its slate", () => {
++  const history = [
++    { slateDate: "2026-11-26", slateId: 1 }, // loaded Thursday for the Sunday slate
++    { slateDate: "2026-11-27", slateId: 1 },
++    { slateDate: "2026-11-26", slateId: 99 }, // some other slate
++  ];
++  assert.equal(selectSlateHistory(history, slates, "NFL", "draftkings", "2026-11-29").length, 2);
++});
++
++test("late kickoff uses the Eastern date, not UTC", () => {
++  const history = [{ slateDate: "2026-11-27", slateId: 2 }]; // Monday night game: 8:15pm ET Nov 30 = 01:15Z Dec 1
++  assert.equal(selectSlateHistory(history, slates, "NFL", "draftkings", "2026-11-30").length, 1);
++  assert.equal(selectSlateHistory(history, slates, "NFL", "draftkings", "2026-12-01").length, 0);
++});
++
++test("same-day sports are unchanged, and other platforms or sports are excluded", () => {
++  const history = [
++    { slateDate: "2026-11-29", slateId: 3 },
++    { slateDate: "2026-11-29", slateId: 3, platform: "fanduel" },
++    { slateDate: "2026-11-28", slateId: 3 },
++  ];
++  assert.equal(selectSlateHistory(history, slates, "NBA", "draftkings", "2026-11-29").length, 2);
++  assert.equal(selectSlateHistory(history, slates, "NFL", "draftkings", "2026-11-29").length, 1);
++});
