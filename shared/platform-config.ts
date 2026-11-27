@@ -24,8 +24,8 @@ export const ADMIN_ONLY_FEATURES = {
 export const FEATURE_VISIBILITY = {
   draftHub: false,
 } as const;
-/** Set false to block public account creation while existing users can sign in. */
-export const PUBLIC_SIGNUP_ENABLED = true;
+/** Keep false to block public account creation while existing users can sign in. */
+export const PUBLIC_SIGNUP_ENABLED = false;
 
 export interface PlatformConfig {
   platform: Platform;
