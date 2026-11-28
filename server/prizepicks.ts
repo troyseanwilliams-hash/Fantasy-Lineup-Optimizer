@@ -1,3 +1,4 @@
+import { statAppliesToPosition } from "./prizepicks-stat-eligibility";
 import type { Player } from "@shared/schema";
 
 const PP_SPORTS: Record<string, string> = {
@@ -141,6 +142,7 @@ export function generateProjectionsFromPlayers(players: Player[], sport: string)
     if (basePts <= 0) continue;
 
     for (const st of statTypes) {
+      if (!statAppliesToPosition(sport, st.stat, player.position)) continue;
       const rawLine = basePts * st.fraction;
       if (rawLine < 0.5) continue;
 

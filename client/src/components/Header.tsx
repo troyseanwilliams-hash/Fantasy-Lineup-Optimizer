@@ -337,12 +337,18 @@ export function Header() {
                     <span className="text-sm font-bold text-slate-300">Prop Bets</span>
                   </DropdownMenuItem>
                 </Link>
-                <Link href="/prizepicks">
+                {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <Link href="/prizepicks">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-prizepicks">
                     <Zap className="w-4 h-4 mr-2 text-volt-400" />
                     <span className="text-sm font-bold text-slate-300">PrizePicks</span>
                   </DropdownMenuItem>
-                </Link>
+                </Link>}
+                {user?.isAdmin && <Link href="/edge-finder">
+                  <DropdownMenuItem className="cursor-pointer" data-testid="nav-edge-finder">
+                    <Zap className="w-4 h-4 mr-2 text-emerald-400" />
+                    <span className="text-sm font-bold text-slate-300">Edge Finder (admin test)</span>
+                  </DropdownMenuItem>
+                </Link>}
                 <Link href="/showdown">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-showdown">
                     <Swords className="w-4 h-4 mr-2 text-amber-400" />
@@ -707,7 +713,7 @@ export function Header() {
               <span>Prop Bets</span>
             </button>
 
-            <button
+            {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <button
               onClick={() => mobileNav("/prizepicks")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg text-left text-sm font-bold transition-colors ${
                 currentPath === "/prizepicks" ? "bg-volt-500/10 text-volt-400" : "text-white hover:bg-slate-800"
@@ -717,7 +723,7 @@ export function Header() {
               <Zap className="w-5 h-5 shrink-0" />
               <span>PrizePicks Builder</span>
               <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30 text-[9px] font-bold px-1.5 py-0 ml-auto">CHAMPION</Badge>
-            </button>
+            </button>}
 
             <button
               onClick={() => mobileNav("/showdown?sport=NFL")}

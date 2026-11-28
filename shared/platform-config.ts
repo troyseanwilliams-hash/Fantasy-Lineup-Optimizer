@@ -23,7 +23,14 @@ export const ADMIN_ONLY_FEATURES = {
 /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
 export const FEATURE_VISIBILITY = {
   draftHub: false,
+  // PrizePicks Builder and Board: hidden from users (admins still see it) until live PrizePicks data is confirmed working.
+  prizePicks: false,
 } as const;
+/**
+ * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)
+ * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep running. Flip to false to relaunch.
+ */
+export const SITE_COMING_SOON = true;
 /** Keep false to block public account creation while existing users can sign in. */
 export const PUBLIC_SIGNUP_ENABLED = false;
 

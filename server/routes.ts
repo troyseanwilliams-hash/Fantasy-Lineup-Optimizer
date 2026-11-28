@@ -3,6 +3,7 @@ import type { Server } from "http";
 import { storage } from "./storage";
 import { registerPlayerConfiguration, configurationExpiry, resolveConfigurationOverrides } from "./player-configuration";
 import { registerEdgeFinder } from "./edge-finder";
+import { registerComingSoon } from "./coming-soon";
 import { selectExposureLineups, assertLineupExposures, validateExposureBounds, mergeExposureMinimums, mergeExposureMaximums } from "./lineup-exposure";
 import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
 import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
@@ -402,6 +403,7 @@ export async function registerRoutes(
     } catch (error) { next(error); }
   });
   registerPlayerConfiguration(app, storage);
+  registerComingSoon(app);
   registerEdgeFinder(app, {
     adminOnly: ADMIN_ONLY_FEATURES.edgeFinder,
     isAdmin: async (req) => {

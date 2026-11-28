@@ -1,0 +1,98 @@
+diff --git a/server/prizepicks-stat-eligibility.ts b/server/prizepicks-stat-eligibility.ts
+new file mode 100644
+index 0000000..e8a1e39
+--- /dev/null
++++ b/server/prizepicks-stat-eligibility.ts
+@@ -0,0 +1,38 @@
++/**
++ * Which stat types make sense for which positions. The estimate generator used to apply every stat to every
++ * player, which produced lines such as "Pass Yards" for a running back or "Saves" for an NHL skater.
++ * Stats not listed for a sport apply to everyone (for example Fantasy Score, NBA stats, golf).
++ */
++const PITCHERS = ["P", "SP", "RP"];
++const NHL_SKATERS = ["C", "W", "LW", "RW", "D"];
++
++const RULES: Record<string, Record<string, string[] | { not: string[] }>> = {
++  NFL: {
++    "Pass Yards": ["QB"],
++    "Rush Yards": ["QB", "RB"],
++    "Rec Yards": ["RB", "WR", "TE"],
++    "TDs": ["QB", "RB", "WR", "TE"],
++  },
++  NHL: {
++    "Goals": NHL_SKATERS,
++    "Assists": NHL_SKATERS,
++    "Shots on Goal": NHL_SKATERS,
++    "Saves": ["G"],
++  },
++  MLB: {
++    "Hits+Runs+RBIs": { not: PITCHERS },
++    "Total Bases": { not: PITCHERS },
++    "Strikeouts": PITCHERS,
++  },
++  SOCCER: {
++    "Shots": { not: ["GK"] },
++  },
++};
++
++export function statAppliesToPosition(sport: string, stat: string, position: string | null | undefined): boolean {
++  const rule = RULES[sport.toUpperCase()]?.[stat];
++  if (!rule) return true;
++  const parts = String(position ?? "").toUpperCase().split("/").map((p) => p.trim()).filter(Boolean);
++  if (parts.length === 0) return false; // unknown position: skip position-specific stats rather than guess
++  return Array.isArray(rule) ? parts.some((p) => rule.includes(p)) : parts.every((p) => !rule.not.includes(p));
++}
+diff --git a/server/prizepicks.ts b/server/prizepicks.ts
+index 68d0578..9c35f57 100644
+--- a/server/prizepicks.ts
++++ b/server/prizepicks.ts
+@@ -1,3 +1,4 @@
++import { statAppliesToPosition } from "./prizepicks-stat-eligibility";
+ import type { Player } from "@shared/schema";
+ 
+ const PP_SPORTS: Record<string, string> = {
+@@ -141,6 +142,7 @@ export function generateProjectionsFromPlayers(players: Player[], sport: string)
+     if (basePts <= 0) continue;
+ 
+     for (const st of statTypes) {
++      if (!statAppliesToPosition(sport, st.stat, player.position)) continue;
+       const rawLine = basePts * st.fraction;
+       if (rawLine < 0.5) continue;
+ 
+diff --git a/tests/prizepicks-stat-eligibility.test.ts b/tests/prizepicks-stat-eligibility.test.ts
+new file mode 100644
+index 0000000..129480f
+--- /dev/null
++++ b/tests/prizepicks-stat-eligibility.test.ts
+@@ -0,0 +1,31 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { statAppliesToPosition as ok } from "../server/prizepicks-stat-eligibility";
++
++test("NFL: no pass yards for running backs, receivers, tight ends or defenses", () => {
++  assert.equal(ok("NFL", "Pass Yards", "QB"), true);
++  for (const pos of ["RB", "WR", "TE", "DST"]) assert.equal(ok("NFL", "Pass Yards", pos), false, pos);
++  assert.equal(ok("NFL", "Rush Yards", "RB"), true);
++  assert.equal(ok("NFL", "Rec Yards", "QB"), false);
++  assert.equal(ok("NFL", "Rec Yards", "WR"), true);
++  assert.equal(ok("NFL", "Fantasy Score", "RB"), true);
++});
++test("NHL: saves only for goalies; goals/assists/shots only for skaters", () => {
++  assert.equal(ok("NHL", "Saves", "G"), true);
++  assert.equal(ok("NHL", "Saves", "C"), false);
++  assert.equal(ok("NHL", "Goals", "G"), false);
++  assert.equal(ok("NHL", "Shots on Goal", "W"), true);
++});
++test("MLB and soccer", () => {
++  assert.equal(ok("MLB", "Strikeouts", "SP"), true);
++  assert.equal(ok("MLB", "Strikeouts", "OF"), false);
++  assert.equal(ok("MLB", "Total Bases", "SP"), false);
++  assert.equal(ok("MLB", "Total Bases", "1B"), true);
++  assert.equal(ok("SOCCER", "Shots", "GK"), false);
++});
++test("multi-position, unknown position, and unrestricted sports", () => {
++  assert.equal(ok("NFL", "Rec Yards", "RB/WR"), true);
++  assert.equal(ok("NFL", "Pass Yards", ""), false);
++  assert.equal(ok("NBA", "Points", "PG"), true);
++  assert.equal(ok("GOLF", "Fantasy Score", "G"), true);
++});

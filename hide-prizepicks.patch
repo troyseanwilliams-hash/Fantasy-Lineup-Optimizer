@@ -1,0 +1,135 @@
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index 16a39a4..31c59b9 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -46,6 +46,14 @@ import LateSwap from "@/pages/LateSwap";
+ import { ReferralCapture } from "@/components/ReferralCapture";
+ 
+ import NotFound from "@/pages/not-found";
++import { FEATURE_VISIBILITY } from "@shared/platform-config";
++
++/** Hidden from everyone but admins while FEATURE_VISIBILITY.prizePicks is false. */
++function PrizePicksRoute() {
++  const { user, isLoading } = useAuth();
++  if (isLoading) return null;
++  return FEATURE_VISIBILITY.prizePicks || user?.isAdmin ? <PrizePicksBuilder /> : <NotFound />;
++}
+ import { Header } from "@/components/Header";
+ import { Footer } from "@/components/Footer";
+ 
+@@ -93,7 +101,7 @@ function Router() {
+           <Route path="/props" component={PropBets} />
+           <Route path="/edge-finder" component={EdgeFinder} />
+           <Route path="/parlays" component={ParlayBuilder} />
+-          <Route path="/prizepicks" component={PrizePicksBuilder} />
++          <Route path="/prizepicks" component={PrizePicksRoute} />
+           <Route path="/news/:sport" component={News} />
+           <Route path="/pricing" component={Pricing} />
+           <Route path="/terms" component={Terms} />
+diff --git a/client/src/components/Header.tsx b/client/src/components/Header.tsx
+index c413b5b..7741c1d 100644
+--- a/client/src/components/Header.tsx
++++ b/client/src/components/Header.tsx
+@@ -337,12 +337,18 @@ export function Header() {
+                     <span className="text-sm font-bold text-slate-300">Prop Bets</span>
+                   </DropdownMenuItem>
+                 </Link>
+-                <Link href="/prizepicks">
++                {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <Link href="/prizepicks">
+                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-prizepicks">
+                     <Zap className="w-4 h-4 mr-2 text-volt-400" />
+                     <span className="text-sm font-bold text-slate-300">PrizePicks</span>
+                   </DropdownMenuItem>
+-                </Link>
++                </Link>}
++                {user?.isAdmin && <Link href="/edge-finder">
++                  <DropdownMenuItem className="cursor-pointer" data-testid="nav-edge-finder">
++                    <Zap className="w-4 h-4 mr-2 text-emerald-400" />
++                    <span className="text-sm font-bold text-slate-300">Edge Finder (admin test)</span>
++                  </DropdownMenuItem>
++                </Link>}
+                 <Link href="/showdown">
+                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-showdown">
+                     <Swords className="w-4 h-4 mr-2 text-amber-400" />
+@@ -707,7 +713,7 @@ export function Header() {
+               <span>Prop Bets</span>
+             </button>
+ 
+-            <button
++            {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <button
+               onClick={() => mobileNav("/prizepicks")}
+               className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg text-left text-sm font-bold transition-colors ${
+                 currentPath === "/prizepicks" ? "bg-volt-500/10 text-volt-400" : "text-white hover:bg-slate-800"
+@@ -717,7 +723,7 @@ export function Header() {
+               <Zap className="w-5 h-5 shrink-0" />
+               <span>PrizePicks Builder</span>
+               <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30 text-[9px] font-bold px-1.5 py-0 ml-auto">CHAMPION</Badge>
+-            </button>
++            </button>}
+ 
+             <button
+               onClick={() => mobileNav("/showdown?sport=NFL")}
+diff --git a/client/src/pages/PropBets.tsx b/client/src/pages/PropBets.tsx
+index 09aa1d3..5e4198c 100644
+--- a/client/src/pages/PropBets.tsx
++++ b/client/src/pages/PropBets.tsx
+@@ -7,7 +7,8 @@ import { Skeleton } from "@/components/ui/skeleton";
+ import { Link, useSearch } from "wouter";
+ import { Lock, Crown, Zap, ArrowUpRight, ArrowDownRight, Trophy, Activity, Target, Dribbble, Clock, Star, Flame, Flag, TrendingUp, Shield, Sparkles } from "lucide-react";
+ import { useState } from "react";
+-import { ACTIVE_SPORTS } from "@shared/platform-config";
++import { ACTIVE_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
++import { useAuth } from "@/hooks/use-auth";
+ import { parseGameInfo, sanitizeGameInfo } from "@/lib/game-info";
+ import { usePageMeta } from "@/hooks/use-page-meta";
+ 
+@@ -314,6 +315,8 @@ export default function PropBets() {
+   const searchString = useSearch();
+   const sportParam = new URLSearchParams(searchString).get("sport")?.toUpperCase() || null;
+   const [ppSport, setPpSport] = useState<string>(ACTIVE_SPORTS[0]);
++  const { user: propsUser } = useAuth();
++  const showPP = FEATURE_VISIBILITY.prizePicks || !!propsUser?.isAdmin;
+ 
+   const { data, isLoading } = useQuery<PropsResponse>({
+     queryKey: ["/api/props"],
+@@ -321,7 +324,8 @@ export default function PropBets() {
+ 
+   const { data: ppData, isLoading: ppLoading } = useQuery<PrizePicksResponse>({
+     queryKey: ["/api/prizepicks", ppSport],
+-    refetchInterval: 300000,
++    enabled: showPP,
++    refetchInterval: showPP ? 300000 : false,
+   });
+ 
+   useEffect(() => {
+@@ -525,7 +529,7 @@ export default function PropBets() {
+         );
+       })}
+ 
+-      <section className="mb-12" data-testid="prizepicks-section">
++      {showPP && <section className="mb-12" data-testid="prizepicks-section">
+         <div className="flex items-center gap-3 mb-2">
+           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-500/30 to-purple-600/20 flex items-center justify-center border border-violet-500/30">
+             <TrendingUp className="w-4 h-4 text-violet-400" />
+@@ -653,7 +657,7 @@ export default function PropBets() {
+             Data provided by PrizePicks. Lines are for informational purposes only.
+           </p>
+         </div>
+-      </section>
++      </section>}
+ 
+       {!isPro && (isGuest || (data?.lockedCount && data.lockedCount > 0)) && (
+         <div className="mt-4 mb-12 text-center bg-gradient-to-r from-amber-900/20 via-amber-800/10 to-amber-900/20 border border-amber-700/20 rounded-2xl p-8" data-testid="unlock-all-cta">
+diff --git a/shared/platform-config.ts b/shared/platform-config.ts
+index 82cef20..4e2619a 100644
+--- a/shared/platform-config.ts
++++ b/shared/platform-config.ts
+@@ -23,6 +23,8 @@ export const ADMIN_ONLY_FEATURES = {
+ /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
+ export const FEATURE_VISIBILITY = {
+   draftHub: false,
++  // PrizePicks Builder and Board: hidden from users (admins still see it) until live PrizePicks data is confirmed working.
++  prizePicks: false,
+ } as const;
+ /** Set false to block public account creation while existing users can sign in. */
+ export const PUBLIC_SIGNUP_ENABLED = true;

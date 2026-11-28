@@ -7,7 +7,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Link, useSearch } from "wouter";
 import { Lock, Crown, Zap, ArrowUpRight, ArrowDownRight, Trophy, Activity, Target, Dribbble, Clock, Star, Flame, Flag, TrendingUp, Shield, Sparkles } from "lucide-react";
 import { useState } from "react";
-import { ACTIVE_SPORTS } from "@shared/platform-config";
+import { ACTIVE_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
+import { useAuth } from "@/hooks/use-auth";
 import { parseGameInfo, sanitizeGameInfo } from "@/lib/game-info";
 import { usePageMeta } from "@/hooks/use-page-meta";
 
@@ -314,6 +315,8 @@ export default function PropBets() {
   const searchString = useSearch();
   const sportParam = new URLSearchParams(searchString).get("sport")?.toUpperCase() || null;
   const [ppSport, setPpSport] = useState<string>(ACTIVE_SPORTS[0]);
+  const { user: propsUser } = useAuth();
+  const showPP = FEATURE_VISIBILITY.prizePicks || !!propsUser?.isAdmin;
 
   const { data, isLoading } = useQuery<PropsResponse>({
     queryKey: ["/api/props"],
@@ -321,7 +324,8 @@ export default function PropBets() {
 
   const { data: ppData, isLoading: ppLoading } = useQuery<PrizePicksResponse>({
     queryKey: ["/api/prizepicks", ppSport],
-    refetchInterval: 300000,
+    enabled: showPP,
+    refetchInterval: showPP ? 300000 : false,
   });
 
   useEffect(() => {
@@ -525,7 +529,7 @@ export default function PropBets() {
         );
       })}
 
-      <section className="mb-12" data-testid="prizepicks-section">
+      {showPP && <section className="mb-12" data-testid="prizepicks-section">
         <div className="flex items-center gap-3 mb-2">
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-violet-500/30 to-purple-600/20 flex items-center justify-center border border-violet-500/30">
             <TrendingUp className="w-4 h-4 text-violet-400" />
@@ -653,7 +657,7 @@ export default function PropBets() {
             Data provided by PrizePicks. Lines are for informational purposes only.
           </p>
         </div>
-      </section>
+      </section>}
 
       {!isPro && (isGuest || (data?.lockedCount && data.lockedCount > 0)) && (
         <div className="mt-4 mb-12 text-center bg-gradient-to-r from-amber-900/20 via-amber-800/10 to-amber-900/20 border border-amber-700/20 rounded-2xl p-8" data-testid="unlock-all-cta">

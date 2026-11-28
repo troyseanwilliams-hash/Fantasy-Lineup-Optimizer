@@ -5,6 +5,9 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuth } from "@/hooks/use-auth";
+import { useQuery } from "@tanstack/react-query";
+import ComingSoon from "@/pages/ComingSoon";
+import { shouldShowComingSoon } from "@shared/coming-soon";
 import { Loader2 } from "lucide-react";
 
 import Home from "@/pages/Home";
@@ -46,6 +49,14 @@ import LateSwap from "@/pages/LateSwap";
 import { ReferralCapture } from "@/components/ReferralCapture";
 
 import NotFound from "@/pages/not-found";
+import { FEATURE_VISIBILITY, SITE_COMING_SOON } from "@shared/platform-config";
+
+/** Hidden from everyone but admins while FEATURE_VISIBILITY.prizePicks is false. */
+function PrizePicksRoute() {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return null;
+  return FEATURE_VISIBILITY.prizePicks || user?.isAdmin ? <PrizePicksBuilder /> : <NotFound />;
+}
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
 
@@ -55,6 +66,9 @@ function Router() {
   const isOptimizer = location.startsWith("/optimizer") || location.startsWith("/optimizer-pro");
   const isOnboarding = location === "/onboarding";
   const isLoginPage = location === "/login";
+  // Coming Soon gate: tier is only needed for signed-in non-admins.
+  const needsTier = SITE_COMING_SOON && !!user && !user.isAdmin;
+  const { data: sub, isLoading: subLoading } = useQuery<{ tier: string }>({ queryKey: ["/api/subscription"], enabled: needsTier });
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -66,6 +80,18 @@ function Router() {
         <Loader2 className="w-10 h-10 text-volt-500 animate-spin" />
       </div>
     );
+  }
+
+  if (needsTier && subLoading) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[#0A0A0C]">
+        <Loader2 className="w-10 h-10 text-volt-500 animate-spin" />
+      </div>
+    );
+  }
+
+  if (shouldShowComingSoon({ enabled: SITE_COMING_SOON, path: location, user, tier: sub?.tier })) {
+    return <ComingSoon />;
   }
 
   if (!user && isOnboarding) {
@@ -93,7 +119,7 @@ function Router() {
           <Route path="/props" component={PropBets} />
           <Route path="/edge-finder" component={EdgeFinder} />
           <Route path="/parlays" component={ParlayBuilder} />
-          <Route path="/prizepicks" component={PrizePicksBuilder} />
+          <Route path="/prizepicks" component={PrizePicksRoute} />
           <Route path="/news/:sport" component={News} />
           <Route path="/pricing" component={Pricing} />
           <Route path="/terms" component={Terms} />

@@ -1,0 +1,342 @@
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index 31c59b9..d82c39b 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -5,6 +5,9 @@ import { QueryClientProvider } from "@tanstack/react-query";
+ import { Toaster } from "@/components/ui/toaster";
+ import { TooltipProvider } from "@/components/ui/tooltip";
+ import { useAuth } from "@/hooks/use-auth";
++import { useQuery } from "@tanstack/react-query";
++import ComingSoon from "@/pages/ComingSoon";
++import { shouldShowComingSoon } from "@shared/coming-soon";
+ import { Loader2 } from "lucide-react";
+ 
+ import Home from "@/pages/Home";
+@@ -46,7 +49,7 @@ import LateSwap from "@/pages/LateSwap";
+ import { ReferralCapture } from "@/components/ReferralCapture";
+ 
+ import NotFound from "@/pages/not-found";
+-import { FEATURE_VISIBILITY } from "@shared/platform-config";
++import { FEATURE_VISIBILITY, SITE_COMING_SOON } from "@shared/platform-config";
+ 
+ /** Hidden from everyone but admins while FEATURE_VISIBILITY.prizePicks is false. */
+ function PrizePicksRoute() {
+@@ -63,6 +66,9 @@ function Router() {
+   const isOptimizer = location.startsWith("/optimizer") || location.startsWith("/optimizer-pro");
+   const isOnboarding = location === "/onboarding";
+   const isLoginPage = location === "/login";
++  // Coming Soon gate: tier is only needed for signed-in non-admins.
++  const needsTier = SITE_COMING_SOON && !!user && !user.isAdmin;
++  const { data: sub, isLoading: subLoading } = useQuery<{ tier: string }>({ queryKey: ["/api/subscription"], enabled: needsTier });
+ 
+   useEffect(() => {
+     window.scrollTo(0, 0);
+@@ -76,6 +82,18 @@ function Router() {
+     );
+   }
+ 
++  if (needsTier && subLoading) {
++    return (
++      <div className="h-screen w-screen flex items-center justify-center bg-[#0A0A0C]">
++        <Loader2 className="w-10 h-10 text-volt-500 animate-spin" />
++      </div>
++    );
++  }
++
++  if (shouldShowComingSoon({ enabled: SITE_COMING_SOON, path: location, user, tier: sub?.tier })) {
++    return <ComingSoon />;
++  }
++
+   if (!user && isOnboarding) {
+     return <Redirect to="/" />;
+   }
+diff --git a/client/src/pages/ComingSoon.tsx b/client/src/pages/ComingSoon.tsx
+new file mode 100644
+index 0000000..242b6a6
+--- /dev/null
++++ b/client/src/pages/ComingSoon.tsx
+@@ -0,0 +1,80 @@
++import { useState } from "react";
++import { Link } from "wouter";
++import { Loader2, CheckCircle2 } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { LogoBanner } from "@/components/Logo";
++import { usePageMeta } from "@/hooks/use-page-meta";
++import { useAuth } from "@/hooks/use-auth";
++
++export default function ComingSoon() {
++  usePageMeta({ title: "Coming Soon", description: "EliteLineup AI is getting an upgrade. Join the list to hear when we relaunch.", path: "/" });
++  const { user, logout } = useAuth();
++  const [email, setEmail] = useState("");
++  const [state, setState] = useState<"idle" | "sending" | "done">("idle");
++  const [error, setError] = useState("");
++
++  async function submit(e: React.FormEvent) {
++    e.preventDefault();
++    setError("");
++    setState("sending");
++    try {
++      const res = await fetch("/api/coming-soon/subscribe", {
++        method: "POST",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ email }),
++      });
++      if (!res.ok) {
++        const body = await res.json().catch(() => ({}));
++        throw new Error(body.message || "Something went wrong. Please try again.");
++      }
++      setState("done");
++    } catch (err) {
++      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
++      setState("idle");
++    }
++  }
++
++  return (
++    <div className="min-h-screen bg-[#0A0A0C] text-slate-200 flex flex-col items-center justify-center px-4 py-12" data-testid="page-coming-soon">
++      <LogoBanner height={48} className="mb-10" />
++      <h1 className="text-4xl sm:text-5xl font-bold text-white text-center mb-4" data-testid="text-coming-soon-title">Coming Soon</h1>
++      <p className="text-slate-400 text-center max-w-md mb-8">
++        We're rebuilding EliteLineup AI with sharper tools. Leave your email and we'll let you know the moment we relaunch.
++      </p>
++
++      {state === "done" ? (
++        <div className="flex items-center gap-2 text-emerald-400" data-testid="text-coming-soon-success">
++          <CheckCircle2 className="w-5 h-5" /> You're on the list. We'll be in touch.
++        </div>
++      ) : (
++        <form onSubmit={submit} className="flex w-full max-w-md flex-col sm:flex-row gap-3" data-testid="form-coming-soon">
++          <Input
++            type="email"
++            required
++            value={email}
++            onChange={(e) => setEmail(e.target.value)}
++            placeholder="you@example.com"
++            autoComplete="email"
++            className="flex-1"
++            data-testid="input-coming-soon-email"
++          />
++          <Button type="submit" disabled={state === "sending"} data-testid="button-coming-soon-submit">
++            {state === "sending" ? <Loader2 className="w-4 h-4 animate-spin" /> : "Notify me"}
++          </Button>
++        </form>
++      )}
++      {error && <p className="text-red-400 text-sm mt-3" data-testid="text-coming-soon-error">{error}</p>}
++
++      <div className="mt-12 text-sm text-slate-500 flex gap-4">
++        {user ? (
++          <button type="button" onClick={() => logout()} className="hover:text-slate-300" data-testid="link-coming-soon-logout">Sign out</button>
++        ) : (
++          <Link href="/login" className="hover:text-slate-300" data-testid="link-coming-soon-login">Member sign in</Link>
++        )}
++        <Link href="/terms" className="hover:text-slate-300">Terms</Link>
++        <Link href="/privacy" className="hover:text-slate-300">Privacy</Link>
++      </div>
++    </div>
++  );
++}
+diff --git a/server/coming-soon.ts b/server/coming-soon.ts
+new file mode 100644
+index 0000000..dae1929
+--- /dev/null
++++ b/server/coming-soon.ts
+@@ -0,0 +1,61 @@
++// Email list for the site-wide Coming Soon page. Reuses the signup_events table (no migration):
++// each row has eventType "coming_soon_signup". Public endpoint, so it is rate limited and validated.
++import type { Express, Request, Response } from "express";
++import { normalizeEmail } from "../shared/coming-soon";
++
++export interface ComingSoonDeps {
++  exists: (email: string) => Promise<boolean>;
++  save: (email: string, req: Request) => Promise<void>;
++  now?: () => number;
++}
++
++export const RATE = { max: 5, windowMs: 60 * 60 * 1000 };
++
++function defaultDeps(): ComingSoonDeps {
++  return {
++    exists: async (email) => {
++      const { db } = await import("./db");
++      const { signupEvents } = await import("../shared/schema");
++      const { and, eq } = await import("drizzle-orm");
++      const rows = await db.select({ id: signupEvents.id }).from(signupEvents)
++        .where(and(eq(signupEvents.eventType, "coming_soon_signup"), eq(signupEvents.email, email))).limit(1);
++      return rows.length > 0;
++    },
++    save: async (email, req) => {
++      const { db } = await import("./db");
++      const { signupEvents } = await import("../shared/schema");
++      await db.insert(signupEvents).values({
++        email,
++        eventType: "coming_soon_signup",
++        ipAddress: (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || null,
++        userAgent: (req.headers["user-agent"] as string)?.slice(0, 300) || null,
++      });
++    },
++  };
++}
++
++export function registerComingSoon(app: Express, deps: ComingSoonDeps = defaultDeps()) {
++  const hits = new Map<string, number[]>();
++  const now = deps.now ?? Date.now;
++
++  app.post("/api/coming-soon/subscribe", async (req: Request, res: Response) => {
++    const ip = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || "unknown";
++    const t = now();
++    const recent = (hits.get(ip) ?? []).filter((x) => t - x < RATE.windowMs);
++    if (recent.length >= RATE.max) return res.status(429).json({ message: "Too many attempts. Please try again later." });
++    recent.push(t);
++    hits.set(ip, recent);
++    if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((x) => t - x < RATE.windowMs)) hits.delete(k);
++
++    const email = normalizeEmail(req.body?.email);
++    if (!email) return res.status(400).json({ message: "Please enter a valid email address." });
++    try {
++      // Same answer whether or not the address was already on the list (no enumeration).
++      if (!(await deps.exists(email))) await deps.save(email, req);
++      res.json({ ok: true });
++    } catch (err) {
++      console.error("coming-soon subscribe failed:", err);
++      res.status(500).json({ message: "Something went wrong. Please try again." });
++    }
++  });
++}
+diff --git a/server/routes.ts b/server/routes.ts
+index 1a42bc9..d29de7b 100644
+--- a/server/routes.ts
++++ b/server/routes.ts
+@@ -3,6 +3,7 @@ import type { Server } from "http";
+ import { storage } from "./storage";
+ import { registerPlayerConfiguration, configurationExpiry, resolveConfigurationOverrides } from "./player-configuration";
+ import { registerEdgeFinder } from "./edge-finder";
++import { registerComingSoon } from "./coming-soon";
+ import { selectExposureLineups, assertLineupExposures, validateExposureBounds, mergeExposureMinimums, mergeExposureMaximums } from "./lineup-exposure";
+ import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
+ import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
+@@ -402,6 +403,7 @@ export async function registerRoutes(
+     } catch (error) { next(error); }
+   });
+   registerPlayerConfiguration(app, storage);
++  registerComingSoon(app);
+   registerEdgeFinder(app, {
+     adminOnly: ADMIN_ONLY_FEATURES.edgeFinder,
+     isAdmin: async (req) => {
+diff --git a/shared/coming-soon.ts b/shared/coming-soon.ts
+new file mode 100644
+index 0000000..df9b484
+--- /dev/null
++++ b/shared/coming-soon.ts
+@@ -0,0 +1,34 @@
++// Site-wide "Coming Soon" gate. Pure helpers so the rule is testable and shared by client + server.
++
++/** Paths a gated visitor may still open: sign-in (so admins/subscribers can get in) and legal pages. */
++export const COMING_SOON_OPEN_PATHS = ["/login", "/terms", "/privacy"] as const;
++
++export function isOpenPath(path: string): boolean {
++  return COMING_SOON_OPEN_PATHS.some((p) => path === p || path.startsWith(p + "/"));
++}
++
++export interface GateInput {
++  enabled: boolean;
++  path: string;
++  /** null = not signed in */
++  user: { isAdmin?: boolean | null } | null;
++  /** subscription tier from /api/subscription; undefined while unknown */
++  tier?: string | null;
++}
++
++/** True when the visitor should see the Coming Soon page instead of the app. Fails closed. */
++export function shouldShowComingSoon({ enabled, path, user, tier }: GateInput): boolean {
++  if (!enabled) return false;
++  if (isOpenPath(path)) return false;
++  if (user?.isAdmin) return false;
++  if (user && (tier === "star" || tier === "pro")) return false;
++  return true;
++}
++
++const EMAIL_RE = /^[^\s@]{1,64}@[^\s@.]+(?:\.[^\s@.]+)+$/;
++export function normalizeEmail(raw: unknown): string | null {
++  if (typeof raw !== "string") return null;
++  const e = raw.trim().toLowerCase();
++  if (e.length > 254 || !EMAIL_RE.test(e)) return null;
++  return e;
++}
+diff --git a/shared/platform-config.ts b/shared/platform-config.ts
+index 4e2619a..338d3d9 100644
+--- a/shared/platform-config.ts
++++ b/shared/platform-config.ts
+@@ -26,6 +26,11 @@ export const FEATURE_VISIBILITY = {
+   // PrizePicks Builder and Board: hidden from users (admins still see it) until live PrizePicks data is confirmed working.
+   prizePicks: false,
+ } as const;
++/**
++ * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)
++ * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep running. Flip to false to relaunch.
++ */
++export const SITE_COMING_SOON = true;
+ /** Set false to block public account creation while existing users can sign in. */
+ export const PUBLIC_SIGNUP_ENABLED = true;
+ 
+diff --git a/tests/coming-soon.test.ts b/tests/coming-soon.test.ts
+new file mode 100644
+index 0000000..17e973b
+--- /dev/null
++++ b/tests/coming-soon.test.ts
+@@ -0,0 +1,55 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { shouldShowComingSoon, normalizeEmail, isOpenPath } from "../shared/coming-soon";
++import { registerComingSoon, RATE } from "../server/coming-soon";
++
++const g = (o: any = {}) => shouldShowComingSoon({ enabled: true, path: "/", user: null, ...o });
++
++test("gate rules", () => {
++  assert.equal(g(), true);
++  assert.equal(g({ enabled: false }), false);
++  assert.equal(g({ user: { isAdmin: true } }), false);
++  assert.equal(g({ user: { isAdmin: false }, tier: "star" }), false);
++  assert.equal(g({ user: { isAdmin: false }, tier: "pro" }), false);
++  assert.equal(g({ user: { isAdmin: false }, tier: "free" }), true);
++  assert.equal(g({ user: { isAdmin: false }, tier: undefined }), true);
++  assert.equal(g({ user: null, tier: "pro" }), true);
++  assert.equal(g({ path: "/optimizer/3" }), true);
++  assert.equal(g({ path: "/login" }), false);
++  assert.equal(g({ path: "/terms" }), false);
++  assert.equal(isOpenPath("/loginx"), false);
++});
++test("email validation", () => {
++  assert.equal(normalizeEmail("  Fan@Example.COM "), "fan@example.com");
++  for (const bad of ["", "a@b", "a b@c.com", "@x.com", "a@.com", 5, null, "a@b..com"]) assert.equal(normalizeEmail(bad as any), null);
++});
++function setup() {
++  let h: Function = () => {};
++  const saved: string[] = [];
++  let t = 0;
++  registerComingSoon({ post: (_p: string, fn: Function) => { h = fn; } } as any, {
++    exists: async (e) => saved.includes(e), save: async (e) => { saved.push(e); }, now: () => t,
++  });
++  const call = async (email: any, ip = "1.1.1.1") => {
++    let status = 200, body: any;
++    const res: any = { status: (s: number) => { status = s; return res; }, json: (b: any) => { body = b; return res; } };
++    await h({ body: { email }, headers: { "x-forwarded-for": ip }, ip }, res);
++    return { status, body };
++  };
++  return { call, saved, advance: (ms: number) => { t += ms; } };
++}
++test("subscribe saves, dedups, rejects bad email", async () => {
++  const s = setup();
++  assert.equal((await s.call("A@b.com")).status, 200);
++  assert.equal((await s.call("a@b.com")).status, 200);
++  assert.deepEqual(s.saved, ["a@b.com"]);
++  assert.equal((await s.call("nope")).status, 400);
++});
++test("rate limit per ip, resets after window", async () => {
++  const s = setup();
++  for (let i = 0; i < RATE.max; i++) assert.equal((await s.call(`u${i}@x.com`)).status, 200);
++  assert.equal((await s.call("late@x.com")).status, 429);
++  assert.equal((await s.call("other@x.com", "2.2.2.2")).status, 200);
++  s.advance(RATE.windowMs + 1);
++  assert.equal((await s.call("late@x.com")).status, 200);
++});
