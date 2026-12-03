@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildVegasContext, clearVegasCache, parseESPNOdds } from "../server/vegas-client";
+import { buildVegasContext, clearVegasCache, impliedTeamTotals, oddsApiTtlMs, parseESPNOdds } from "../server/vegas-client";
 
 const fetchedAt = "2026-09-20T12:00:00.000Z";
 
@@ -114,4 +114,28 @@ test("transient ESPN failure is not cached as verified unavailability", async ()
     globalThis.fetch = originalFetch;
     clearVegasCache();
   }
+});
+test("implied team totals split the total by the spread, not by win probability", () => {
+  // NBA: 220 total, home -8 => 114 / 106 (old ML-ratio formula gave ~165 / 55).
+  const nba = impliedTeamTotals("NBA", 220, -8, -300, 250);
+  assert.equal(nba.method, "spread");
+  assert.equal(nba.homeImplied, 114);
+  assert.equal(nba.awayImplied, 106);
+  // No spread market: moneyline approximation keeps a sane split.
+  const ml = impliedTeamTotals("NBA", 220, null, -300, 250);
+  assert.equal(ml.method, "moneyline");
+  assert.ok(ml.homeImplied > 112 && ml.homeImplied < 116, String(ml.homeImplied));
+  // MLB run line (fixed 1.5) is ignored in favour of the moneyline.
+  const mlb = impliedTeamTotals("MLB", 8.5, -1.5, -200, 170);
+  assert.equal(mlb.method, "moneyline");
+  assert.ok(mlb.homeImplied > 4.6 && mlb.homeImplied < 5.2, String(mlb.homeImplied));
+  // Nothing available: even split.
+  assert.deepEqual(impliedTeamTotals("NHL", 6, null, null, null).homeImplied, 3);
+});
+
+test("odds API refresh interval is 30 minutes but paced by remaining credits", () => {
+  const now = new Date("2026-12-01T00:00:00Z");
+  assert.equal(oddsApiTtlMs(null, now), 30 * 60 * 1000);
+  assert.equal(oddsApiTtlMs(100_000, now), 30 * 60 * 1000);
+  assert.ok(oddsApiTtlMs(450, now) > 12 * 60 * 60 * 1000);
 });

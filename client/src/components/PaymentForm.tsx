@@ -286,7 +286,7 @@ export function PaymentModal({ tier, billing, sportScope, onSuccess, onCancel }:
                   <Check className="w-3 h-3 text-emerald-400" /> 20 teams/sport
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                  <Check className="w-3 h-3 text-emerald-400" /> 5 AI picks/sport
+                  <Check className="w-3 h-3 text-emerald-400" /> 5 prop lines/sport
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
                   <Check className="w-3 h-3 text-emerald-400" /> CSV export
@@ -301,13 +301,13 @@ export function PaymentModal({ tier, billing, sportScope, onSuccess, onCancel }:
                   <Check className="w-3 h-3 text-amber-400" /> 150 teams/sport
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                  <Check className="w-3 h-3 text-amber-400" /> 15 AI picks/sport
+                  <Check className="w-3 h-3 text-amber-400" /> 15 prop lines/sport
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
                   <Check className="w-3 h-3 text-amber-400" /> AI boosts & injuries
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
-                  <Check className="w-3 h-3 text-amber-400" /> PrizePicks builder
+                  <Check className="w-3 h-3 text-amber-400" /> Prop Bets: real sportsbook lines
                 </div>
               </>
             )}

@@ -112,6 +112,21 @@ function normalizePlayerName(name: string): string {
     .trim();
 }
 
+/**
+ * In-process record of NBA players whose projectedPoints were written from
+ * lineups.com's DraftKings projection (which already reflects a starting role).
+ * Used to avoid stacking the optimizer's +5% confirmed-starter bump on top.
+ * Kept in memory (no schema change): after a restart it refills on the next
+ * ingest run; until then the old behaviour (bump applies) is used.
+ */
+const _lineupsProjectionByPlayerId = new Map<number, number>();
+
+/** True when this player's current projection is still the lineups.com number. */
+export function isLineupsComProjection(playerId: number, projectedPoints: number): boolean {
+  const recorded = _lineupsProjectionByPlayerId.get(playerId);
+  return recorded !== undefined && Number.isFinite(projectedPoints) && Math.abs(recorded - projectedPoints) <= 0.5;
+}
+
 export async function fetchStartingLineups(): Promise<StartingLineupResult> {
   if (cachedResult && Date.now() - cachedResult.timestamp < CACHE_TTL) {
     return cachedResult.data;
@@ -190,6 +205,7 @@ export async function fetchStartingLineups(): Promise<StartingLineupResult> {
             if (lp.draftkings_projection > 0) {
               const currentProj = parseFloat(dbPlayer.projectedPoints || "0");
               const apiProj = lp.draftkings_projection;
+              _lineupsProjectionByPlayerId.set(dbPlayer.id, apiProj);
               if (Math.abs(currentProj - apiProj) > 0.5) {
                 updates.projectedPoints = apiProj.toString();
                 result.projectionUpdates++;

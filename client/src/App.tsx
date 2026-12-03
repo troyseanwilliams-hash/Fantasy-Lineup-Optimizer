@@ -20,8 +20,6 @@ import PropBets from "@/pages/PropBets";
 import Admin from "@/pages/Admin";
 import Pricing from "@/pages/Pricing";
 import News from "@/pages/News";
-import ParlayBuilder from "@/pages/ParlayBuilder";
-import PrizePicksBuilder from "@/pages/PrizePicksBuilder";
 import Onboarding from "@/pages/Onboarding";
 import Terms from "@/pages/Terms";
 import Privacy from "@/pages/Privacy";
@@ -39,7 +37,6 @@ import ShowdownBuilder from "@/pages/ShowdownBuilder";
 import NFLGppWorkbench from "@/pages/NFLGppWorkbench";
 import ScoutDashboard from "@/pages/ScoutDashboard";
 import SimGuide from "@/pages/SimGuide";
-import NFLMMEOptimizer from "@/pages/NFLMMEOptimizer";
 import NFLDraft from "@/pages/NFLDraft";
 import Support from "@/pages/Support";
 import TopStacks from "@/pages/TopStacks";
@@ -52,14 +49,14 @@ import { ReferralCapture } from "@/components/ReferralCapture";
 import NotFound from "@/pages/not-found";
 import { FEATURE_VISIBILITY, SITE_COMING_SOON } from "@shared/platform-config";
 
-/** Hidden from everyone but admins while FEATURE_VISIBILITY.prizePicks is false. */
-function PrizePicksRoute() {
-  const { user, isLoading } = useAuth();
-  if (isLoading) return null;
-  return FEATURE_VISIBILITY.prizePicks || user?.isAdmin ? <PrizePicksBuilder /> : <NotFound />;
-}
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
+
+/** Draft Hub stays reachable only while the feature is visible. */
+function GatedNFLDraft() {
+  if (!FEATURE_VISIBILITY.draftHub) return <Redirect to="/" />;
+  return <NFLDraft />;
+}
 
 function Router() {
   const { user, isLoading } = useAuth();
@@ -121,8 +118,6 @@ function Router() {
           <Route path="/lineups" component={SavedLineups} />
           <Route path="/props" component={PropBets} />
           <Route path="/edge-finder" component={EdgeFinder} />
-          <Route path="/parlays" component={ParlayBuilder} />
-          <Route path="/prizepicks" component={PrizePicksRoute} />
           <Route path="/news/:sport" component={News} />
           <Route path="/pricing" component={Pricing} />
           <Route path="/terms" component={Terms} />
@@ -143,8 +138,7 @@ function Router() {
           <Route path="/scout" component={ScoutDashboard} />
           <Route path="/admin" component={Admin} />
           <Route path="/sim-guide" component={SimGuide} />
-          <Route path="/nfl-mme" component={NFLMMEOptimizer} />
-          <Route path="/nfl-draft" component={NFLDraft} />
+          <Route path="/nfl-draft" component={GatedNFLDraft} />
           <Route path="/support" component={Support} />
           <Route path="/tracker" component={Tracker} />
           <Route path="/late-swap" component={LateSwap} />

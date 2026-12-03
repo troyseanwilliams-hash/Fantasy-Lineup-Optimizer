@@ -462,9 +462,18 @@ showdownRouter.post("/api/showdown/optimize", async (req, res) => {
 
     const scoutSignals = getCachedSignals(input.sport);
     const scoutMap = new Map<string, number>();
+    const scoutOutKeys = new Set<string>();
     for (const sig of scoutSignals) {
       const key = sig.player_name.toLowerCase();
-      const boostValue = sig.signal_type === "out" ? 0 : Number(sig.boost_value);
+      // An out/starter_out signal always wins: no beneficiary boost for a player
+      // who is himself out (projection/exclusion is handled by injury status).
+      if (sig.signal_type === "out" || sig.signal_type === "starter_out") {
+        scoutOutKeys.add(key);
+        scoutMap.set(key, 0);
+        continue;
+      }
+      if (scoutOutKeys.has(key)) continue;
+      const boostValue = Number(sig.boost_value);
       if (!Number.isFinite(boostValue)) continue;
       if (!scoutMap.has(key) || Math.abs(boostValue) > Math.abs(scoutMap.get(key)!)) {
         scoutMap.set(key, boostValue);
@@ -484,7 +493,8 @@ showdownRouter.post("/api/showdown/optimize", async (req, res) => {
       if (input.useBoosts && !hasCustom) {
         const scoutWeight = scoutMap.get(p.name.toLowerCase());
         if (scoutWeight !== undefined) {
-          const pct = Math.max(-0.15, Math.min(0.15, scoutWeight * 0.015));
+          // boost_value is in DFS points → relative change vs this projection.
+          const pct = Math.max(-0.15, Math.min(0.15, scoutWeight / Math.max(base, 1)));
           base = Math.round(base * (1 + pct) * 10) / 10;
         }
       }
@@ -998,9 +1008,18 @@ showdownRouter.post("/api/showdown/optimize/sim", async (req, res) => {
 
     const scoutSignals = getCachedSignals(input.sport);
     const scoutMap = new Map<string, number>();
+    const scoutOutKeys = new Set<string>();
     for (const sig of scoutSignals) {
       const key = sig.player_name.toLowerCase();
-      const boostValue = sig.signal_type === "out" ? 0 : Number(sig.boost_value);
+      // An out/starter_out signal always wins: no beneficiary boost for a player
+      // who is himself out (projection/exclusion is handled by injury status).
+      if (sig.signal_type === "out" || sig.signal_type === "starter_out") {
+        scoutOutKeys.add(key);
+        scoutMap.set(key, 0);
+        continue;
+      }
+      if (scoutOutKeys.has(key)) continue;
+      const boostValue = Number(sig.boost_value);
       if (!Number.isFinite(boostValue)) continue;
       if (!scoutMap.has(key) || Math.abs(boostValue) > Math.abs(scoutMap.get(key)!)) {
         scoutMap.set(key, boostValue);
@@ -1019,7 +1038,8 @@ showdownRouter.post("/api/showdown/optimize/sim", async (req, res) => {
       let base = Number(p.projectedPoints) ?? 0;
       const scoutWeight = input.useBoosts ? scoutMap.get(p.name.toLowerCase()) : undefined;
       if (scoutWeight !== undefined) {
-        const pct = Math.max(-0.15, Math.min(0.15, scoutWeight * 0.015));
+        // boost_value is in DFS points → relative change vs this projection.
+        const pct = Math.max(-0.15, Math.min(0.15, scoutWeight / Math.max(base, 1)));
         base = Math.round(base * (1 + pct) * 10) / 10;
       }
       if (input.projectionMode === "ceiling") {

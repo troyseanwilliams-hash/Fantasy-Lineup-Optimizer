@@ -155,37 +155,36 @@ export async function getEventPlayerProps(
         const underOutcome = outcomes.find((o: OddsOutcome) => o.name === "Under");
         if (!overOutcome || !underOutcome) return;
 
-        const overProb = americanToImpliedProb(overOutcome.price);
-        const underProb = americanToImpliedProb(underOutcome.price);
+        // Strip the sportsbook's vig: normalize the two implied probabilities
+        // so they sum to 1. This is the market's fair probability, not a model.
+        const overImplied = americanToImpliedProb(overOutcome.price);
+        const underImplied = americanToImpliedProb(underOutcome.price);
+        const total = overImplied + underImplied;
+        if (!(total > 0)) return;
+        const overNoVig = overImplied / total;
+        const underNoVig = underImplied / total;
 
-        let pick: string;
-        let odds: number;
-        let confidence: number;
-
-        if (overProb >= underProb) {
-          pick = "Over";
-          odds = overOutcome.price;
-          confidence = Math.min(85, Math.max(52, overProb * 100 * 0.95));
-        } else {
-          pick = "Under";
-          odds = underOutcome.price;
-          confidence = Math.min(85, Math.max(52, underProb * 100 * 0.95));
-        }
+        // "pick" is the market lean (side with the higher no-vig probability).
+        const pick = overNoVig >= underNoVig ? "Over" : "Under";
+        const odds = pick === "Over" ? overOutcome.price : underOutcome.price;
+        const marketProbability = Math.max(overNoVig, underNoVig) * 100;
 
         const playerName = overOutcome.description;
         const homeAbbr = abbreviateTeam(homeTeam);
         const awayAbbr = abbreviateTeam(awayTeam);
         const abbrevGameInfo = `${awayAbbr} @ ${homeAbbr}`;
 
+        // Team is unknown from the odds feed alone; fetchAllPropsForSport
+        // resolves it from the DK player pool. Never guess the home team.
         props.push({
           sport,
           playerName,
-          team: homeAbbr,
-          opponent: awayAbbr,
+          team: "",
+          opponent: "",
           propType: displayName,
           line: overOutcome.point.toString(),
           pick,
-          confidence: confidence.toFixed(1),
+          confidence: marketProbability.toFixed(1),
           gameInfo: abbrevGameInfo,
           commenceTime,
           americanOdds: odds,
@@ -251,8 +250,16 @@ function abbreviateTeam(fullName: string): string {
   return TEAM_ABBREV[fullName] || fullName;
 }
 
-function guessTeam(playerName: string, homeTeam: string, awayTeam: string): string {
-  return homeTeam;
+/** Normalizes a player name for cross-source matching (Odds API <-> DK pool). */
+export function normalizePropPlayerName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\b(jr|sr|ii|iii|iv|v)\b\.?/g, "")
+    .replace(/[^a-z\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export async function fetchAllPropsForSport(sport: string, maxEvents: number = 3, playerTeamMap?: Map<string, string>): Promise<ParsedProp[]> {
@@ -278,16 +285,15 @@ export async function fetchAllPropsForSport(sport: string, maxEvents: number = 3
   for (const event of upcomingEvents) {
     try {
       const props = await getEventPlayerProps(sport, event.id, event.home_team, event.away_team, event.commence_time);
-      if (playerTeamMap) {
-        for (const prop of props) {
-          const knownTeam = playerTeamMap.get(prop.playerName.toLowerCase());
-          if (knownTeam) {
-            const homeAbbr = abbreviateTeam(event.home_team);
-            const awayAbbr = abbreviateTeam(event.away_team);
-            prop.team = knownTeam;
-            prop.opponent = knownTeam === homeAbbr ? awayAbbr : homeAbbr;
-          }
+      const homeAbbr = abbreviateTeam(event.home_team);
+      const awayAbbr = abbreviateTeam(event.away_team);
+      for (const prop of props) {
+        const knownTeam = playerTeamMap?.get(normalizePropPlayerName(prop.playerName));
+        if (knownTeam) {
+          prop.team = knownTeam;
+          prop.opponent = knownTeam === homeAbbr ? awayAbbr : knownTeam === awayAbbr ? homeAbbr : "";
         }
+        // Unresolved players keep team "" and the matchup in gameInfo.
       }
       allProps.push(...props);
       console.log(`[OddsAPI] Got ${props.length} props from ${event.away_team} @ ${event.home_team}`);

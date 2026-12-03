@@ -30,7 +30,7 @@ export default function Terms() {
           <section>
             <h2 className="text-2xl font-semibold text-white mb-3">2. Description of Service</h2>
             <p>
-              EliteLineup AI provides an AI-powered daily fantasy sports (DFS) lineup optimization platform. Our Service includes lineup generation tools for DraftKings contests, prop bet analysis, PrizePicks builder tools, and related sports analytics features across NFL, NBA, MLB, NHL, and golf. The Service is designed to assist users in making informed decisions for DFS contests and sports analysis.
+              EliteLineup AI provides an AI-powered daily fantasy sports (DFS) lineup optimization platform. Our Service includes lineup generation tools for DraftKings contests, sportsbook player-prop lines, and related sports analytics features across NFL, NBA, MLB, NHL, and golf. The Service is designed to assist users in making informed decisions for DFS contests and sports analysis.
             </p>
           </section>
 

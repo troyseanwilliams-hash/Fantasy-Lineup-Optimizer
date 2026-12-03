@@ -20,5 +20,6 @@ test("reported positive, zero and negative averages are preserved", () => {
 
 test("Showdown remains zero without data and other sports are unchanged", () => {
   assert.equal(baseline("NFL", "WR", 3900, null, true).projectedPoints, "0.0");
-  assert.deepEqual(baseline("MLB", "SP", 10000, null), { fppg: "40.0", projectedPoints: "40.0" });
+  // Salary-derived prior: projection kept, but fppg is "0.0" (no fake season average).
+  assert.deepEqual(baseline("MLB", "SP", 10000, null), { fppg: "0.0", projectedPoints: "40.0" });
 });

@@ -12,6 +12,16 @@
  *   posMultiplier = 1.0 + (rawScore - 1.0) * positionSensitivity
  *     clamped to [MULT_MIN, MULT_MAX]
  *
+ * DST/DEF (NFL) and G (NHL) are the exception: their output depends on the
+ * opposing OFFENSE, so they use the opponent's points SCORED, inverted
+ * (stronger opposing offense → lower DST/G projection):
+ *   posMultiplier = 1.0 − (oppPtsScored / avgPtsScored − 1.0) * sensitivity
+ *
+ * Overlap with Vegas: team-level DvP and Vegas implied totals both encode the
+ * same matchup strength. When a Vegas implied total exists for the player's
+ * team or opponent, applyDvPToProjections damps DvP by 50% to avoid double
+ * counting.
+ *
  * Applied as a pre-processing step in routes.ts BEFORE simulations run,
  * modifying projOverrides. This shifts the median the sims sample around.
  *
@@ -98,8 +108,20 @@ function getPositionSensitivity(sport: string, position: string): number {
 
 export type DvPContext = Map<string, number>;
 
+/** Positions whose fantasy output is driven by the opposing OFFENSE (inverted DvP). */
+const OFFENSE_DRIVEN_POSITIONS: Record<string, Set<string>> = {
+  NFL: new Set(["DST", "DEF"]),
+  NHL: new Set(["G"]),
+};
+function isOffenseDriven(sport: string, pos: string): boolean {
+  return OFFENSE_DRIVEN_POSITIONS[sport.toUpperCase()]?.has(pos.toUpperCase()) ?? false;
+}
+
+/** DvP sensitivity multiplier when a Vegas implied total also covers the matchup. */
+const VEGAS_OVERLAP_DAMPING = 0.5;
+
 const _teamIdCache  = new Map<string, { map: Map<string, string>; expires: number }>();
-const _statsCache   = new Map<string, { ptsAllowed: number; expires: number }>();
+const _statsCache   = new Map<string, { ptsAllowed: number | null; ptsScored: number | null; expires: number }>();
 
 const TEAM_ID_TTL   = 7 * 24 * 60 * 60 * 1000;
 const STATS_TTL     = 6  * 60 * 60 * 1000;
@@ -146,10 +168,35 @@ async function getTeamIdMap(sport: string): Promise<Map<string, string>> {
   return map;
 }
 
-async function fetchPtsAllowed(sport: string, espnTeamId: string): Promise<number | null> {
+const PTS_ALLOWED_STATS = ["avgpointsallowed", "opponentpointspergame", "pointsallowed", "oppg"];
+// Offense (points/goals/runs scored per game) — used for DST/G inverted DvP.
+const PTS_SCORED_STATS = ["avgpoints", "pointspergame", "ppg", "totalpointspergame", "avggoals", "goalspergame", "avgruns", "runspergame"];
+
+function findStat(json: any, names: string[]): number | null {
+  const pick = (stats: any[] | undefined): number | null => {
+    for (const stat of (stats || [])) {
+      const n = (stat.name || "").toLowerCase();
+      if (names.includes(n)) {
+        const v = parseFloat(stat.value ?? stat.displayValue);
+        return Number.isFinite(v) ? v : null;
+      }
+    }
+    return null;
+  };
+  const splitsCategories = json.statistics?.splits?.categories as any[] | undefined;
+  if (splitsCategories) {
+    for (const cat of splitsCategories) {
+      const v = pick(cat.stats);
+      if (v !== null) return v;
+    }
+  }
+  return Array.isArray(json.statistics) ? pick(json.statistics) : null;
+}
+
+async function fetchTeamScoring(sport: string, espnTeamId: string): Promise<{ ptsAllowed: number | null; ptsScored: number | null } | null> {
   const ck = `${sport}:${espnTeamId}`;
   const cached = _statsCache.get(ck);
-  if (cached && Date.now() < cached.expires) return cached.ptsAllowed;
+  if (cached && Date.now() < cached.expires) return cached;
 
   const tmpl = ESPN_TEAM_STATS_URL[sport.toUpperCase()];
   if (!tmpl) return null;
@@ -158,41 +205,12 @@ async function fetchPtsAllowed(sport: string, espnTeamId: string): Promise<numbe
   const json = await espnFetch(url);
   if (!json) return null;
 
-  let pts: number | null = null;
+  const ptsAllowed = findStat(json, PTS_ALLOWED_STATS);
+  const ptsScored  = findStat(json, PTS_SCORED_STATS);
+  if (ptsAllowed === null && ptsScored === null) return null;
 
-  const splitsCategories = json.statistics?.splits?.categories as any[] | undefined;
-  if (splitsCategories) {
-    for (const cat of splitsCategories) {
-      for (const stat of (cat.stats || [])) {
-        const n = (stat.name || "").toLowerCase();
-        if (["avgpointsallowed","opponentpointspergame","pointsallowed","oppg"].includes(n)) {
-          pts = parseFloat(stat.value || stat.displayValue);
-          break;
-        }
-      }
-      if (pts !== null) break;
-    }
-  }
-
-  if (pts === null) {
-    const statsArr = json.statistics as any[] | undefined;
-    if (Array.isArray(statsArr)) {
-      for (const stat of statsArr) {
-        const n = (stat.name || "").toLowerCase();
-        if (["avgpointsallowed","oppg","opponentpointspergame","pointsallowed"].includes(n)) {
-          pts = parseFloat(stat.value || stat.displayValue);
-          break;
-        }
-      }
-    }
-  }
-
-  if (pts !== null && !isNaN(pts)) {
-    _statsCache.set(ck, { ptsAllowed: pts, expires: Date.now() + STATS_TTL });
-    return pts;
-  }
-
-  return null;
+  _statsCache.set(ck, { ptsAllowed, ptsScored, expires: Date.now() + STATS_TTL });
+  return { ptsAllowed, ptsScored };
 }
 
 export async function buildDvPContext(
@@ -212,24 +230,32 @@ export async function buildDvPContext(
   const statResults = await Promise.all(
     [...opponents].map(async (opp) => {
       const espnId = teamIdMap.get(opp.toUpperCase());
-      if (!espnId) return { opp, ptsAllowed: null };
-      const pts = await fetchPtsAllowed(sportUpper, espnId);
-      return { opp, ptsAllowed: pts };
+      if (!espnId) return { opp, ptsAllowed: null, ptsScored: null };
+      const stats = await fetchTeamScoring(sportUpper, espnId);
+      return { opp, ptsAllowed: stats?.ptsAllowed ?? null, ptsScored: stats?.ptsScored ?? null };
     })
   );
 
   const oppPts = new Map<string, number>();
+  const oppScored = new Map<string, number>();
   let fetchedCount = 0;
-  for (const { opp, ptsAllowed } of statResults) {
+  for (const { opp, ptsAllowed, ptsScored } of statResults) {
     if (ptsAllowed !== null) {
       oppPts.set(opp.toUpperCase(), ptsAllowed);
       fetchedCount++;
     }
+    if (ptsScored !== null) oppScored.set(opp.toUpperCase(), ptsScored);
   }
 
   const fetchedVals  = [...oppPts.values()];
   const contextAvg   = fetchedVals.length >= 2
     ? fetchedVals.reduce((a, b) => a + b, 0) / fetchedVals.length
+    : leagueAvg;
+  // Scoring averages for the inverted DST/G adjustment; league scoring ≈ league
+  // points allowed, so the same prior serves as fallback.
+  const scoredVals   = [...oppScored.values()];
+  const scoredAvg    = scoredVals.length >= 2
+    ? scoredVals.reduce((a, b) => a + b, 0) / scoredVals.length
     : leagueAvg;
 
   console.log(`[DvPClient] ${sportUpper}: fetched ${fetchedCount}/${opponents.size} opponent defensive stats, context avg: ${contextAvg.toFixed(1)}`);
@@ -243,6 +269,15 @@ export async function buildDvPContext(
 
     for (const pos of positions) {
       const sensitivity = getPositionSensitivity(sportUpper, pos);
+      if (isOffenseDriven(sportUpper, pos)) {
+        // DST / goalie: opponent's OFFENSE matters, inverted. No scoring stat → no adjustment.
+        const scored = oppScored.get(oppTeam.toUpperCase());
+        if (scored === undefined || !(scoredAvg > 0)) continue;
+        const offScore = Math.max(MULT_MIN, Math.min(MULT_MAX, scored / scoredAvg));
+        const multiplier = Math.round((1.0 - (offScore - 1.0) * sensitivity) * 1000) / 1000;
+        ctx.set(`${oppTeam.toUpperCase()}:${pos}`, multiplier);
+        continue;
+      }
       const multiplier  = Math.round((1.0 + (clamped - 1.0) * sensitivity) * 1000) / 1000;
       ctx.set(`${oppTeam.toUpperCase()}:${pos}`, multiplier);
     }
@@ -257,6 +292,7 @@ export function applyDvPToProjections(
   opponentMap:   Map<string, string>,
   dvpCtx:        DvPContext,
   sport:         string,
+  vegasCtx?:     { teamImplied: Map<string, number> } | null,
 ): Record<number, number> {
   const adjusted: Record<number, number> = { ...projOverrides };
 
@@ -271,8 +307,12 @@ export function applyDvPToProjections(
     const pos = (player.position || "UTIL").split("/")[0].toUpperCase();
     const key = `${opponent}:${pos}`;
 
-    const mult = dvpCtx.get(key);
-    if (!mult) continue;
+    const rawMult = dvpCtx.get(key);
+    if (!rawMult) continue;
+    // Vegas implied totals already price this matchup (and the sim shifts team
+    // baselines from them) — halve DvP sensitivity when they cover this game.
+    const vegasCovers = !!vegasCtx && (vegasCtx.teamImplied.has(team) || vegasCtx.teamImplied.has(opponent));
+    const mult = vegasCovers ? 1 + (rawMult - 1) * VEGAS_OVERLAP_DAMPING : rawMult;
 
     const newProj = Math.max(baseProj * 0.80, Math.min(baseProj * 1.20, baseProj * mult));
     adjusted[player.id] = Math.round(newProj * 100) / 100;

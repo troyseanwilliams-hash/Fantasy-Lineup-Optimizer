@@ -4,10 +4,15 @@
  * Pulls game totals and team implied totals from The Odds API
  * (api.the-odds-api.com) with an ESPN scoreboard fallback.
  *
- * Free tier: 500 requests/month. Strategy:
- *   - Cache keyed by {sport}:{YYYY-MM-DD-ET} — one fetch per sport per calendar day
- *   - 4 sports × 1 fetch/day × 30 days = 120 requests/month maximum
- *   - ESPN fallback if quota exhausted (x-requests-remaining: 0)
+ * Quota strategy (The Odds API bills 1 credit per market per region, so
+ * totals+h2h+spreads = 3 credits per fetch):
+ *   - Cache keyed by {sport}:{YYYY-MM-DD-ET}, refreshed every 30 minutes so line
+ *     moves (injury news, weather-driven total moves) are picked up.
+ *   - Budget pacing: once x-requests-remaining is known, the refresh interval is
+ *     stretched so the remaining credits last until month end assuming every
+ *     sport refreshes at that interval (free 500/month tier => roughly the old
+ *     once-a-day behaviour; paid tiers => 30 minutes). See oddsApiTtlMs().
+ *   - ESPN fallback (free) if quota exhausted or the request fails.
  *
  * VegasContext flows into simulation-engine.ts where it:
  *   1. Widens game-level variance for high-total games
@@ -129,23 +134,94 @@ function americanToProb(price: number): number {
   return Math.abs(price) / (Math.abs(price) + 100);
 }
 
-function impliedTotals(
+/**
+ * Typical standard deviation of the final scoring margin per sport. Used only to
+ * turn a no-vig moneyline win probability into an approximate spread when no
+ * usable spread market exists: margin ≈ σ · Φ⁻¹(p_home). (NBA −300 ≈ 7.4 pts,
+ * NHL −200 ≈ 0.9 goals, MLB −200 ≈ 1.3 runs — in line with market spreads.)
+ */
+const MARGIN_SD: Record<string, number> = { NBA: 12, NFL: 13.5, MLB: 3.6, NHL: 2.4 };
+/**
+ * MLB run line / NHL puck line are (almost always) fixed at ±1.5 and price the
+ * juice, not the expected margin — so for these sports the moneyline approximation
+ * is used even when a "spreads" market is present.
+ */
+const FIXED_LINE_SPORTS = new Set(["MLB", "NHL"]);
+
+/** Inverse standard normal CDF (Acklam's rational approximation, |err| < 1.2e-9). */
+function inverseNormalCdf(p: number): number {
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const pl = 0.02425;
+  const q0 = Math.min(Math.max(p, 1e-9), 1 - 1e-9);
+  if (q0 < pl) {
+    const q = Math.sqrt(-2 * Math.log(q0));
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  if (q0 > 1 - pl) return -inverseNormalCdf(1 - q0);
+  const q = q0 - 0.5, r = q * q;
+  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+/**
+ * Team implied totals from the game total and the expected margin:
+ *   favorite = total/2 + |spread|/2, underdog = total/2 − |spread|/2.
+ * (The previous version computed total × moneyline win probability, which turned
+ * a −300 favourite in a 220 game into 165/55 instead of ~114/106.)
+ *
+ * Margin source, in order:
+ *   1. the spread market (`homeSpread`, negative when home is favoured) — NBA/NFL;
+ *   2. moneyline → margin approximation σ·Φ⁻¹(p) (always for MLB/NHL, see above);
+ *   3. total/2 each when neither is available.
+ */
+export function impliedTeamTotals(
+  sport: string,
   total: number,
+  homeSpread: number | null,
   homePrice: number | null,
   awayPrice: number | null,
-): { homeImplied: number; awayImplied: number } {
-  if (!homePrice || !awayPrice) {
-    return { homeImplied: total / 2, awayImplied: total / 2 };
+): { homeImplied: number; awayImplied: number; homeMargin: number | null; method: "spread" | "moneyline" | "even" } {
+  const s = sport.toUpperCase();
+  let homeMargin: number | null = null;
+  let method: "spread" | "moneyline" | "even" = "even";
+  if (!FIXED_LINE_SPORTS.has(s) && homeSpread !== null && Number.isFinite(homeSpread)) {
+    homeMargin = -homeSpread;
+    method = "spread";
+  } else if (homePrice && awayPrice && Number.isFinite(homePrice) && Number.isFinite(awayPrice)) {
+    const hp = americanToProb(homePrice);
+    const ap = americanToProb(awayPrice);
+    const pHome = hp / (hp + ap); // remove vig
+    homeMargin = (MARGIN_SD[s] ?? total * 0.06) * inverseNormalCdf(pHome);
+    method = "moneyline";
   }
-  const hp  = americanToProb(homePrice);
-  const ap  = americanToProb(awayPrice);
-  const sum = hp + ap;
-  const normHome = hp / sum;
-  const normAway = ap / sum;
-  return {
-    homeImplied: Math.round(total * normHome * 10) / 10,
-    awayImplied: Math.round(total * normAway * 10) / 10,
-  };
+  if (homeMargin === null) return { homeImplied: total / 2, awayImplied: total / 2, homeMargin: null, method };
+  // Guard against absurd inputs producing a negative underdog total.
+  const m = Math.max(-total * 0.8, Math.min(total * 0.8, homeMargin));
+  const homeImplied = Math.round(((total + m) / 2) * 10) / 10;
+  return { homeImplied, awayImplied: Math.round((total - homeImplied) * 10) / 10, homeMargin: m, method };
+}
+
+// ── Odds API budget pacing ──────────────────────────────────────────────────
+const VEGAS_TTL_MS = 30 * 60 * 1000;
+const ODDS_CREDITS_PER_FETCH = 3; // totals + h2h + spreads, one region
+let _oddsRemaining: number | null = null;
+
+/**
+ * Refresh interval for an Odds API result: 30 minutes, stretched when the
+ * remaining monthly credits can't sustain that rate for every sport until the
+ * end of the calendar month (approximation of the provider's billing cycle).
+ * The ET-date cache key still forces at least one refresh per day.
+ */
+export function oddsApiTtlMs(remaining: number | null = _oddsRemaining, now = new Date()): number {
+  if (remaining === null || !Number.isFinite(remaining)) return VEGAS_TTL_MS;
+  if (remaining <= 0) return 24 * 60 * 60 * 1000;
+  const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const msLeft = Math.max(0, monthEnd.getTime() - now.getTime());
+  const sports = Object.keys(ODDS_SPORT_KEYS).length;
+  const paced = (msLeft * ODDS_CREDITS_PER_FETCH * sports) / remaining;
+  return Math.max(VEGAS_TTL_MS, paced);
 }
 
 async function fetchOddsAPI(sport: string): Promise<VegasGameOdds[] | null> {
@@ -153,7 +229,7 @@ async function fetchOddsAPI(sport: string): Promise<VegasGameOdds[] | null> {
   const sportKey = ODDS_SPORT_KEYS[sport.toUpperCase()];
   if (!sportKey) return null;
 
-  const url = `${ODDS_BASE}/${sportKey}/odds/?apiKey=${ODDS_API_KEY}&regions=us&markets=totals,h2h&oddsFormat=american`;
+  const url = `${ODDS_BASE}/${sportKey}/odds/?apiKey=${ODDS_API_KEY}&regions=us&markets=totals,h2h,spreads&oddsFormat=american`;
 
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 2500);
@@ -165,7 +241,11 @@ async function fetchOddsAPI(sport: string): Promise<VegasGameOdds[] | null> {
 
     const remaining = res.headers.get("x-requests-remaining");
     const used      = res.headers.get("x-requests-used");
-    if (remaining) console.log(`[VegasClient] Odds API quota: ${used} used, ${remaining} remaining`);
+    if (remaining) {
+      console.log(`[VegasClient] Odds API quota: ${used} used, ${remaining} remaining`);
+      const parsedRemaining = Number(remaining);
+      if (Number.isFinite(parsedRemaining)) _oddsRemaining = parsedRemaining;
+    }
 
     if (res.status === 429) {
       console.warn("[VegasClient] Odds API quota exhausted — using ESPN fallback");
@@ -191,17 +271,25 @@ async function fetchOddsAPI(sport: string): Promise<VegasGameOdds[] | null> {
 
       const totalsMarket  = bm.markets?.find((m: any) => m.key === "totals");
       const h2hMarket     = bm.markets?.find((m: any) => m.key === "h2h");
+      const spreadsMarket = bm.markets?.find((m: any) => m.key === "spreads");
 
       const total = totalsMarket?.outcomes?.find((o: any) => o.name === "Over")?.point;
       if (!total) continue;
 
       const homeML = h2hMarket?.outcomes?.find((o: any) => o.name === g.home_team)?.price ?? null;
       const awayML = h2hMarket?.outcomes?.find((o: any) => o.name === g.away_team)?.price ?? null;
-      const favoriteTeam = Number.isFinite(Number(homeML)) && Number.isFinite(Number(awayML))
+      const rawHomeSpread = spreadsMarket?.outcomes?.find((o: any) => o.name === g.home_team)?.point;
+      const homeSpread = Number.isFinite(Number(rawHomeSpread)) && rawHomeSpread !== null && rawHomeSpread !== undefined
+        ? Number(rawHomeSpread) : null;
+      const mlFavorite = homeML !== null && awayML !== null && Number.isFinite(Number(homeML)) && Number.isFinite(Number(awayML))
         ? Number(homeML) < Number(awayML) ? homeAbbr : Number(awayML) < Number(homeML) ? awayAbbr : null
         : null;
+      const favoriteTeam = mlFavorite
+        ?? (homeSpread !== null && homeSpread !== 0 ? (homeSpread < 0 ? homeAbbr : awayAbbr) : null);
 
-      const { homeImplied, awayImplied } = impliedTotals(total, homeML, awayML);
+      const { homeImplied, awayImplied, method } = impliedTeamTotals(sport, total, homeSpread, homeML, awayML);
+      // `spread` reports the market spread only when it was used as the margin.
+      const spread = method === "spread" && homeSpread !== null ? Math.abs(homeSpread) : null;
       const gameKey = [homeAbbr, awayAbbr].sort().join("-");
 
       result.push({
@@ -209,7 +297,7 @@ async function fetchOddsAPI(sport: string): Promise<VegasGameOdds[] | null> {
         source: "odds_api", provider: bm.title || bm.key || "The Odds API",
         eventTime: new Date(g.commence_time).toISOString(), fetchedAt,
         updatedAt: bm.last_update && Number.isFinite(Date.parse(bm.last_update)) ? new Date(bm.last_update).toISOString() : null,
-        favoriteTeam, spread: null,
+        favoriteTeam, spread,
       });
     }
 
@@ -331,6 +419,20 @@ export async function buildVegasContext(
     return assembleContext(cached.data, sport, contextSource);
   }
 
+  // With a short TTL, concurrent optimizer requests could each spend Odds API
+  // credits at expiry — share one in-flight refresh per cache key.
+  let pending = _inflight.get(ck);
+  if (!pending) {
+    pending = refreshOdds(ck, sport).finally(() => _inflight.delete(ck));
+    _inflight.set(ck, pending);
+  }
+  const fresh = await pending;
+  return fresh ? assembleContext(fresh.data, sport, fresh.source) : null;
+}
+
+const _inflight = new Map<string, Promise<{ data: VegasGameOdds[]; source: VegasContext["source"] } | null>>();
+
+async function refreshOdds(ck: string, sport: string): Promise<{ data: VegasGameOdds[]; source: VegasContext["source"] } | null> {
   let gameOdds = await fetchOddsAPI(sport);
   let source: VegasContext["source"] = "odds_api";
 
@@ -344,15 +446,13 @@ export async function buildVegasContext(
     return null;
   }
 
-  const nowET    = new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" }));
-  const midnight = new Date(nowET);
-  midnight.setDate(midnight.getDate() + 1);
-  midnight.setHours(0, 0, 0, 0);
-  const msUntilMidnight = midnight.getTime() - nowET.getTime();
+  // 30-minute TTL (was: until midnight ET) so line/total moves are picked up.
+  // Odds API results are budget-paced; ESPN is free so it always uses 30 min.
+  // The ET-date cache key still rolls over at midnight.
+  const ttl = source === "odds_api" ? oddsApiTtlMs() : VEGAS_TTL_MS;
+  _cache.set(ck, { data: gameOdds, expires: Date.now() + ttl });
 
-  _cache.set(ck, { data: gameOdds, expires: Date.now() + msUntilMidnight });
-
-  return assembleContext(gameOdds, sport, source);
+  return { data: gameOdds, source };
 }
 
 function assembleContext(
@@ -383,4 +483,5 @@ function assembleContext(
 
 export function clearVegasCache(): void {
   _cache.clear();
+  _inflight.clear();
 }

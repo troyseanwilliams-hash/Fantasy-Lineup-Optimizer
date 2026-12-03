@@ -47,7 +47,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   {
     target: "[data-testid='nav-tools']",
     title: "Tools & Analytics",
-    description: "Access powerful tools like Prop Bets analysis, PrizePicks optimizer, Showdown builder, AI Scout signals, and Ownership heatmaps.",
+    description: "Access tools like Prop Bets (real sportsbook lines), the Showdown builder, AI Scout signals, and Ownership heatmaps.",
     icon: Layers,
     iconColor: "text-violet-400",
     position: "bottom",

@@ -44,8 +44,6 @@ export function Footer() {
         <div className="border-t border-border pt-8 flex flex-col md:flex-row justify-between items-center text-slate-400 text-sm">
           <p data-testid="footer-copyright">&copy; {new Date().getFullYear()} EliteLineup AI. All rights reserved.</p>
           <div className="flex space-x-6 mt-4 md:mt-0">
-            <a href="#" className="hover:text-white" data-testid="footer-link-twitter">Twitter</a>
-            <a href="#" className="hover:text-white" data-testid="footer-link-discord">Discord</a>
             <Link href="/support" className="hover:text-white" data-testid="footer-link-support">Support</Link>
           </div>
         </div>

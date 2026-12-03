@@ -5,22 +5,18 @@ import { queryClient, apiRequest } from "@/lib/queryClient";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, Bell, Mail, Smartphone, AlertTriangle, Trophy, Clock, Save } from "lucide-react";
+import { Loader2, Bell, Mail, AlertTriangle, Save } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { usePageMeta } from "@/hooks/use-page-meta";
 
+// Only preferences backed by a real delivery path are editable: email (via
+// Resend) and injury alerts. SMS, scoring milestones and pre-game reminders
+// were removed because nothing sends them.
 interface NotifPrefs {
   emailEnabled: boolean;
-  smsEnabled: boolean;
-  phoneNumber: string | null;
   injuryAlerts: boolean;
-  scoringMilestones: boolean;
-  preGameReminders: boolean;
-  preGameMinutes: number;
 }
 
 export default function NotificationPreferences() {
@@ -41,24 +37,25 @@ export default function NotificationPreferences() {
   const form = useForm<NotifPrefs>({
     defaultValues: {
       emailEnabled: true,
-      smsEnabled: false,
-      phoneNumber: null,
       injuryAlerts: true,
-      scoringMilestones: true,
-      preGameReminders: true,
-      preGameMinutes: 60,
     },
   });
 
   useEffect(() => {
     if (prefs) {
-      form.reset(prefs);
+      form.reset({ emailEnabled: prefs.emailEnabled, injuryAlerts: prefs.injuryAlerts });
     }
   }, [prefs]);
 
   const mutation = useMutation({
     mutationFn: async (data: NotifPrefs) => {
-      const res = await apiRequest("PUT", "/api/notification-preferences", data);
+      // Explicitly keep SMS off: there is no SMS provider.
+      const res = await apiRequest("PUT", "/api/notification-preferences", {
+        emailEnabled: data.emailEnabled,
+        injuryAlerts: data.injuryAlerts,
+        smsEnabled: false,
+        phoneNumber: null,
+      });
       return res.json();
     },
     onSuccess: () => {
@@ -129,7 +126,7 @@ export default function NotificationPreferences() {
             <CardHeader>
               <CardTitle className="text-white text-lg flex items-center gap-2">
                 <Mail className="w-5 h-5 text-blue-400" />
-                Delivery Channels
+                Email
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-6">
@@ -147,35 +144,7 @@ export default function NotificationPreferences() {
                   data-testid="switch-email"
                 />
               </div>
-
-              <div className="flex items-center justify-between" data-testid="toggle-sms">
-                <div className="flex items-center gap-3">
-                  <Smartphone className="w-5 h-5 text-slate-400" />
-                  <div>
-                    <Label className="text-white font-bold">SMS Notifications</Label>
-                    <p className="text-xs text-slate-400">Receive alerts via text message</p>
-                  </div>
-                </div>
-                <Switch
-                  checked={form.watch("smsEnabled")}
-                  onCheckedChange={(v) => form.setValue("smsEnabled", v)}
-                  data-testid="switch-sms"
-                />
-              </div>
-
-              {form.watch("smsEnabled") && (
-                <div className="pl-8" data-testid="phone-number-input">
-                  <Label className="text-slate-300 text-sm mb-1 block">Phone Number</Label>
-                  <Input
-                    type="tel"
-                    placeholder="+1 (555) 123-4567"
-                    className="bg-slate-800 border-slate-600 text-white max-w-xs"
-                    value={form.watch("phoneNumber") || ""}
-                    onChange={(e) => form.setValue("phoneNumber", e.target.value)}
-                    data-testid="input-phone"
-                  />
-                </div>
-              )}
+              <p className="text-xs text-slate-500" data-testid="email-sender-note">Emails come from noreply@elitelineup.com</p>
             </CardContent>
           </Card>
 
@@ -201,56 +170,6 @@ export default function NotificationPreferences() {
                   data-testid="switch-injury"
                 />
               </div>
-
-              <div className="flex items-center justify-between" data-testid="toggle-scoring">
-                <div className="flex items-center gap-3">
-                  <Trophy className="w-5 h-5 text-emerald-400" />
-                  <div>
-                    <Label className="text-white font-bold">Scoring Milestones</Label>
-                    <p className="text-xs text-slate-400">Alerts when players hit key scoring thresholds</p>
-                  </div>
-                </div>
-                <Switch
-                  checked={form.watch("scoringMilestones")}
-                  onCheckedChange={(v) => form.setValue("scoringMilestones", v)}
-                  data-testid="switch-scoring"
-                />
-              </div>
-
-              <div className="flex items-center justify-between" data-testid="toggle-pregame">
-                <div className="flex items-center gap-3">
-                  <Clock className="w-5 h-5 text-blue-400" />
-                  <div>
-                    <Label className="text-white font-bold">Pre-Game Reminders</Label>
-                    <p className="text-xs text-slate-400">Reminder before your lineup locks</p>
-                  </div>
-                </div>
-                <Switch
-                  checked={form.watch("preGameReminders")}
-                  onCheckedChange={(v) => form.setValue("preGameReminders", v)}
-                  data-testid="switch-pregame"
-                />
-              </div>
-
-              {form.watch("preGameReminders") && (
-                <div className="pl-8" data-testid="pregame-minutes-select">
-                  <Label className="text-slate-300 text-sm mb-1 block">Reminder Timing</Label>
-                  <Select
-                    value={String(form.watch("preGameMinutes"))}
-                    onValueChange={(v) => form.setValue("preGameMinutes", Number(v))}
-                  >
-                    <SelectTrigger className="bg-slate-800 border-slate-600 text-white max-w-xs" data-testid="select-pregame-minutes">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="15">15 minutes before</SelectItem>
-                      <SelectItem value="30">30 minutes before</SelectItem>
-                      <SelectItem value="60">1 hour before</SelectItem>
-                      <SelectItem value="120">2 hours before</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
             </CardContent>
           </Card>
 

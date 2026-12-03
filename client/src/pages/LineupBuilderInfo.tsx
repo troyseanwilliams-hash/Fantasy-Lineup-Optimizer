@@ -48,7 +48,7 @@ const TIERS = [
       { text: "20 saved teams per sport", included: true },
       { text: "CSV export for DraftKings upload", included: true },
       { text: "Lock & exclude player controls", included: true },
-      { text: "5 AI prop picks per sport", included: true },
+      { text: "5 sportsbook prop lines per sport", included: true },
       { text: "Advanced exposure settings", included: false },
     ],
   },
@@ -67,8 +67,7 @@ const TIERS = [
       { text: "Win Agent + auto-learning adjustments", included: true },
       { text: "Ownership heatmap projections", included: true },
       { text: "DK entries import & bulk regenerate", included: true },
-      { text: "15 AI prop picks per sport", included: true },
-      { text: "PrizePicks Builder with live lines", included: true },
+      { text: "15 sportsbook prop lines per sport", included: true },
     ],
   },
 ];

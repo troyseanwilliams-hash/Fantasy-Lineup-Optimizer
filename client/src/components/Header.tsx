@@ -284,15 +284,6 @@ export function Header() {
                                 <span className="text-[9px] font-black text-amber-400 ml-auto">DRAFT SZN</span>
                               </DropdownMenuItem>
                             </Link>}
-                            <Link href="/nfl-mme">
-                              <DropdownMenuItem className="cursor-pointer opacity-70 hover:opacity-100" data-testid={`sport-menu-${sport.toLowerCase()}-mme`}>
-                                <div className="w-6 h-6 rounded bg-blue-500/10 flex items-center justify-center mr-2 shrink-0">
-                                  <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                                </div>
-                                <span className="text-sm font-bold text-slate-400">MME Optimizer</span>
-                                <span className="text-[9px] font-black text-blue-400 ml-auto">SOON</span>
-                              </DropdownMenuItem>
-                            </Link>
                           </>
                         )}
                       </div>
@@ -319,7 +310,7 @@ export function Header() {
               <DropdownMenuTrigger asChild>
                 <button
                   className={`flex items-center space-x-2 font-bold text-sm tracking-wide transition-colors cursor-pointer outline-none ${
-                    ["/props", "/prizepicks", "/showdown", "/player-config", "/player-configuration", "/ownership", "/nfl-mme", "/top-stacks"].includes(currentPath)
+                    ["/props", "/showdown", "/player-config", "/player-configuration", "/ownership", "/top-stacks"].includes(currentPath)
                       ? "text-[#D7FF3E]"
                       : "text-slate-400 hover:text-white"
                   }`}
@@ -337,12 +328,6 @@ export function Header() {
                     <span className="text-sm font-bold text-slate-300">Prop Bets</span>
                   </DropdownMenuItem>
                 </Link>
-                {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <Link href="/prizepicks">
-                  <DropdownMenuItem className="cursor-pointer" data-testid="nav-prizepicks">
-                    <Zap className="w-4 h-4 mr-2 text-volt-400" />
-                    <span className="text-sm font-bold text-slate-300">PrizePicks</span>
-                  </DropdownMenuItem>
-                </Link>}
                 {user?.isAdmin && <Link href="/edge-finder">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-edge-finder">
                     <Zap className="w-4 h-4 mr-2 text-emerald-400" />
@@ -712,18 +697,6 @@ export function Header() {
               <TrendingUp className="w-5 h-5 shrink-0" />
               <span>Prop Bets</span>
             </button>
-
-            {(FEATURE_VISIBILITY.prizePicks || user?.isAdmin) && <button
-              onClick={() => mobileNav("/prizepicks")}
-              className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg text-left text-sm font-bold transition-colors ${
-                currentPath === "/prizepicks" ? "bg-volt-500/10 text-volt-400" : "text-white hover:bg-slate-800"
-              }`}
-              data-testid="mobile-nav-prizepicks"
-            >
-              <Zap className="w-5 h-5 shrink-0" />
-              <span>PrizePicks Builder</span>
-              <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30 text-[9px] font-bold px-1.5 py-0 ml-auto">CHAMPION</Badge>
-            </button>}
 
             <button
               onClick={() => mobileNav("/showdown?sport=NFL")}

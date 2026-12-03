@@ -163,7 +163,7 @@ export const insertPropSchema = createInsertSchema(props).omit({ id: true });
 export type Prop = typeof props.$inferSelect;
 export type InsertProp = z.infer<typeof insertPropSchema>;
 
-// --- PRIZEPICKS ENTRIES (VAULT) ---
+// Legacy: PrizePicks feature removed Dec 2026; table kept so data isn't dropped.
 export const prizePicksEntries = pgTable("prizepicks_entries", {
   id: serial("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id),
@@ -187,10 +187,6 @@ export const prizePicksEntries = pgTable("prizepicks_entries", {
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at").defaultNow(),
 });
-
-export const insertPrizePicksEntrySchema = createInsertSchema(prizePicksEntries).omit({ id: true, createdAt: true });
-export type PrizePicksEntry = typeof prizePicksEntries.$inferSelect;
-export type InsertPrizePicksEntry = z.infer<typeof insertPrizePicksEntrySchema>;
 
 // --- ALERTS ---
 export const alerts = pgTable("alerts", {

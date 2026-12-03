@@ -6,7 +6,6 @@ import { createServer } from "http";
 import cron from "node-cron";
 import { storage } from "./storage";
 import { getEasternToday } from "./balldontlie";
-import { fetchPrizePicksProjections, getSupportedPPSports } from "./prizepicks";
 import { refreshRecentlyPlayed } from "./espn-activity";
 import { runNightlyAnalysis } from "./winning-lineup-agent";
 import { runScoutForAllSports } from "./ai-scout";
@@ -22,6 +21,8 @@ import { eq, and, ne, isNull, isNotNull, sql } from "drizzle-orm";
 import { showdownRouter } from "./showdown-route";
 import { ingestRouter, startIngestScheduler } from "./routes/ingest";
 import { teamHypeRouter } from "./team-hype";
+import { projectionDataRouter } from "./projection-signals";
+import { runScheduledPropRefresh } from "./odds-props-feed";
 import { stripe, handleWebhookEvent } from "./stripe";
 
 const SLATE_GRACE_HOURS = 3;
@@ -388,6 +389,7 @@ app.use((req, res, next) => {
   app.use(showdownRouter);
   app.use("/api/ingest", ingestRouter);
   app.use(teamHypeRouter);
+  app.use(projectionDataRouter);
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -495,8 +497,8 @@ app.use((req, res, next) => {
                 if (existingWL310) continue;
 
                 if (task.draftGroupId) {
-                  const existing = await storage.getPlayerHistoryBySport(task.sport, 10000);
-                  const existingForDate = existing.filter(h => h.slateDate === task.date);
+                  // Date-specific lookup: getPlayerHistoryBySport is now windowed to recent slates.
+                  const existingForDate = await storage.getPlayerHistoryByDate(task.sport, task.date);
                   if (existingForDate.length === 0) {
                     const draftables = await fetchDraftables(task.draftGroupId);
                     const FPPG_IDS = [219, 90, 341, 745];
@@ -564,14 +566,6 @@ app.use((req, res, next) => {
           } catch (err) {
             console.error("Startup player snapshot backfill failed:", err);
           }
-          const ppSports = getSupportedPPSports();
-          for (const sport of ppSports) {
-            try {
-              const projs = await fetchPrizePicksProjections(sport);
-              if (projs.length > 0) log(`PrizePicks ${sport}: cached ${projs.length} projections`, "cron");
-            } catch {}
-          }
-          log("PrizePicks cache pre-warm completed", "cron");
 
           try {
             await runScoutForAllSports(async (sport: string) => {
@@ -629,13 +623,6 @@ app.use((req, res, next) => {
           }
           const today = getEasternToday();
           await generateDailyProps(today);
-          const ppSports = getSupportedPPSports();
-          for (const sport of ppSports) {
-            try {
-              const projs = await fetchPrizePicksProjections(sport);
-              if (projs.length > 0) log(`PrizePicks ${sport}: refreshed ${projs.length} projections`, "cron");
-            } catch {}
-          }
           try {
             await runScoutForAllSports(async (sport: string) => {
               const allSlates = await storage.getSlates();
@@ -673,7 +660,7 @@ app.use((req, res, next) => {
             console.error("Lineups.com sync failed:", err);
           }
 
-          log("Scheduled seed data refresh + props + PrizePicks + Scout + Lineups completed", "cron");
+          log("Scheduled seed data refresh + props + Scout + Lineups completed", "cron");
         } catch (err) {
           console.error("Scheduled seed refresh failed:", err);
         }
@@ -726,6 +713,19 @@ app.use((req, res, next) => {
       });
       log("Scheduled pre-contest status refresh (every 5 min within 1 hour of lock)", "cron");
 
+      // Player-prop feed for projections (NBA/NHL/NFL): hourly per sport plus a
+      // forced pull ~45 min before the earliest main-slate lock. No-op without ODDS_API_KEY.
+      cron.schedule("7,22,37,52 * * * *", async () => {
+        if (!process.env.ODDS_API_KEY) return;
+        try {
+          await runScheduledPropRefresh(await storage.getSlates());
+        } catch (err) {
+          console.error("Prop feed refresh failed:", err);
+        }
+      }, {
+        timezone: "America/New_York",
+      });
+
       cron.schedule("0,30 * * * *", async () => {
         try {
           await refreshLineupScores();
@@ -769,12 +769,6 @@ app.use((req, res, next) => {
             if (moved > 0) log(`Moved ${moved} expired lineup(s) to review status`, "cron");
           }
           // Moving to Review archives lineups; it must not delete historical records.
-          try {
-            const ppCleared = await storage.deleteAllPrizePicksEntries();
-            if (ppCleared > 0) log(`Cleared ${ppCleared} PrizePicks vault entries`, "cron");
-          } catch (ppErr) {
-            console.error("PrizePicks vault clear failed:", ppErr);
-          }
           log("2 AM vault reset completed", "cron");
         } catch (err) {
           console.error("2 AM vault reset failed:", err);

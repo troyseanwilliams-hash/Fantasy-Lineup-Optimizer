@@ -76,6 +76,10 @@ interface ESPNInjury {
   status: string;
   type: string;
   position: string;
+  /** ESPN `details.returnDate` (YYYY-MM-DD) when provided. */
+  returnDate?: string | null;
+  /** ESPN short/long comment text, used to detect "out for the season". */
+  comment?: string;
 }
 
 const HEADERS = {
@@ -135,6 +139,27 @@ export function triggerLazyRefreshIfStale(getPlayers: (sport: string) => Promise
 
 const OUT_STATUSES = new Set(["out", "injured reserve", "suspension", "not with team", "ir"]);
 const LIMITED_STATUSES = new Set(["doubtful", "questionable", "day-to-day", "probable"]);
+// Statuses that imply a multi-week absence.
+const LONG_TERM_STATUSES = new Set(["injured reserve", "ir", "suspension", "not with team", "out for season", "60-day il", "pup"]);
+const LONG_TERM_DAYS = 7;
+
+/**
+ * True when an absence is long-term (IR / out for season / return date more
+ * than ~7 days away). For these players the teammates' season FPPG already
+ * reflects the absence, so we must NOT emit teammate usage (injury_opp) bumps —
+ * that would double count. The player himself is still marked "out".
+ * Absences with plain "out" and no returnDate can't be classified and are
+ * treated as short-term (existing behaviour).
+ */
+export function isLongTermAbsence(inj: Pick<ESPNInjury, "status" | "returnDate" | "comment">, now = Date.now()): boolean {
+  if (LONG_TERM_STATUSES.has(inj.status)) return true;
+  if (/out for (the )?season|season[- ]ending|indefinitely/i.test(inj.comment || "")) return true;
+  if (inj.returnDate) {
+    const ms = Date.parse(inj.returnDate);
+    if (Number.isFinite(ms) && ms - now > LONG_TERM_DAYS * 86_400_000) return true;
+  }
+  return false;
+}
 
 async function fetchESPNData(sports: string[]): Promise<{
   injuries: Record<string, ESPNInjury[]>;
@@ -173,8 +198,10 @@ async function fetchESPNData(sports: string[]): Promise<{
               const status = (inj.status || "").toLowerCase().trim();
               const type = inj.details?.type || inj.details?.detail || "";
               const position = inj.athlete?.position?.abbreviation || "";
+              const returnDate = inj.details?.returnDate || null;
+              const comment = `${inj.shortComment || ""} ${inj.longComment || ""} ${inj.details?.detail || ""}`.trim();
               if (name) {
-                injuries[sport].push({ name, team: teamAbbr, status, type, position });
+                injuries[sport].push({ name, team: teamAbbr, status, type, position, returnDate, comment });
               }
             }
           }
@@ -392,6 +419,12 @@ function analyzeData(
     const sportInjuries = espnData.injuries[sport] || [];
     const sportHeadlines = espnData.headlines[sport] || [];
     const playerMap = new Map(players.map(p => [normalizeNameForMatch(p.name), p]));
+    // Players who are themselves OUT must never receive usage bumps from an
+    // injured teammate; redistribute only among available players.
+    const outNormNames = new Set(
+      sportInjuries.filter(i => OUT_STATUSES.has(i.status)).map(i => normalizeNameForMatch(i.name))
+    );
+    const availablePlayers = players.filter(p => !outNormNames.has(normalizeNameForMatch(p.name)));
 
     for (const inj of sportInjuries) {
       const normalizedName = normalizeNameForMatch(inj.name);
@@ -403,8 +436,9 @@ function analyzeData(
           ? { name: inj.name, team: matchedPlayer.team, position: matchedPlayer.position, fppg: matchedPlayer.fppg }
           : { name: inj.name, team: inj.team,          position: inj.position,           fppg: null };
 
-        // Smart minutes redistribution — computes actual projection boost per beneficiary
-        const redistribution = computeSmartRedistribution(outInfo, players, sport);
+        // Smart minutes redistribution — computes actual projection boost per beneficiary.
+        // Skipped for long-term absences: season FPPG of teammates already reflects it.
+        const redistribution = isLongTermAbsence(inj) ? [] : computeSmartRedistribution(outInfo, availablePlayers, sport);
         const beneficiaryNames = redistribution.map(r => r.name);
 
         signals.push({
@@ -435,7 +469,7 @@ function analyzeData(
           const redistribution = inj.status === "doubtful"
             ? computeSmartRedistribution(
                 { name: inj.name, team: matchedPlayer.team, position: matchedPlayer.position, fppg: matchedPlayer.fppg },
-                players,
+                availablePlayers,
                 sport
               )
             : [];

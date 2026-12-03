@@ -4,8 +4,8 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { usePageMeta } from "@/hooks/use-page-meta";
 import {
-  Target, ArrowRight, ArrowUpRight, ArrowDownRight, Star, Flame,
-  Crown, Trophy, Check, X, Zap, Sparkles, TrendingUp, Shield,
+  Target, ArrowRight, ArrowUpRight, ArrowDownRight, Star,
+  Crown, Trophy, Check, X, Sparkles, Shield,
   Clock, BarChart3, Layers
 } from "lucide-react";
 
@@ -17,14 +17,12 @@ const TIERS = [
     badgeIcon: null,
     ring: "",
     features: [
-      { text: "AI-generated prop picks daily", included: true },
-      { text: "Up to 2 picks per sport", included: true },
-      { text: "Confidence star ratings", included: true },
-      { text: "All active sports covered", included: true },
-      { text: "5+ picks per sport", included: false },
-      { text: "Gold & Hot Pick tiers", included: false },
-      { text: "Parlay Builder access", included: false },
-      { text: "PrizePicks Builder access", included: false },
+      { text: "Real DraftKings Sportsbook prop lines", included: true },
+      { text: "Up to 2 lines per sport", included: true },
+      { text: "No-vig market probability on every line", included: true },
+      { text: "All live sports with a props market", included: true },
+      { text: "5+ lines per sport", included: false },
+      { text: "15 lines per sport", included: false },
     ],
   },
   {
@@ -35,13 +33,9 @@ const TIERS = [
     ring: "ring-1 ring-emerald-500/50",
     features: [
       { text: "Everything in Contender", included: true },
-      { text: "Up to 5 picks per sport", included: true },
-      { text: "Gold & Hot Pick access", included: true },
-      { text: "Higher confidence picks unlocked", included: true },
-      { text: "Parlay Builder access", included: false },
-      { text: "PrizePicks Builder access", included: false },
-      { text: "15 picks per sport", included: false },
-      { text: "AI-powered prop analysis", included: false },
+      { text: "Up to 5 lines per sport", included: true },
+      { text: "No-vig market probability on every line", included: true },
+      { text: "15 lines per sport", included: false },
     ],
   },
   {
@@ -52,43 +46,37 @@ const TIERS = [
     ring: "ring-1 ring-amber-500/50",
     features: [
       { text: "Everything in Sharpshooter", included: true },
-      { text: "Up to 15 picks per sport", included: true },
-      { text: "Full access to all confidence tiers", included: true },
-      { text: "Parlay Builder tool", included: true },
-      { text: "PrizePicks Builder with live lines", included: true },
-      { text: "AI-powered prop analysis & insights", included: true },
-      { text: "PrizePicks entry optimization", included: true },
-      { text: "Vault tracking for PrizePicks entries", included: true },
+      { text: "Up to 15 lines per sport", included: true },
     ],
   },
 ];
 
 const FEATURES = [
   {
-    icon: Star,
-    title: "Confidence Ratings",
-    description: "Every pick is rated on a 5-star confidence scale powered by our AI model. Gold-star picks represent our highest-conviction plays of the day.",
-    color: "text-amber-400",
-    bg: "from-amber-500/20 to-amber-500/5",
-  },
-  {
-    icon: TrendingUp,
-    title: "Daily AI Analysis",
-    description: "Our algorithm processes player stats, matchup data, injury reports, and line movement to generate fresh picks every day across all active sports.",
+    icon: Shield,
+    title: "Real Sportsbook Lines",
+    description: "Every line comes from DraftKings Sportsbook via The Odds API. If a book hasn't posted a market yet, we show nothing rather than a made-up number.",
     color: "text-emerald-400",
     bg: "from-emerald-500/20 to-emerald-500/5",
   },
   {
     icon: BarChart3,
-    title: "Parlay Builder",
-    description: "Combine multiple prop picks into correlated parlays. Our system identifies which picks pair well together for higher expected value.",
+    title: "Market Probability",
+    description: "We convert the Over and Under prices to implied probabilities and strip out the vig, so you see the market's fair probability for each side.",
     color: "text-cyan-400",
     bg: "from-cyan-500/20 to-cyan-500/5",
   },
   {
+    icon: Clock,
+    title: "Refreshed Through the Day",
+    description: "Lines are pulled on a schedule and replaced as the book moves them, with game times shown in Eastern Time.",
+    color: "text-amber-400",
+    bg: "from-amber-500/20 to-amber-500/5",
+  },
+  {
     icon: Layers,
-    title: "PrizePicks Integration",
-    description: "Build optimized PrizePicks entries using live projection data. Find the best player combos backed by statistical analysis and trend data.",
+    title: "Feeds Your Lineups",
+    description: "For NFL, sportsbook player-prop lines are blended into DFS projections, so market information reaches your optimizer lineups too.",
     color: "text-purple-400",
     bg: "from-purple-500/20 to-purple-500/5",
   },
@@ -96,33 +84,33 @@ const FEATURES = [
 
 const PICK_TIERS = [
   {
-    icon: Star,
-    label: "Gold Pick",
-    sublabel: "Today's Top Pick",
-    description: "78%+ confidence — our highest conviction play of the day for each sport.",
-    iconColor: "text-yellow-400 fill-yellow-400",
-    bgColor: "bg-yellow-400/10 border-yellow-500/20",
-  },
-  {
-    icon: Flame,
-    label: "Hot Pick",
-    sublabel: "High Confidence",
-    description: "68-77% confidence — strong plays backed by favorable matchups and recent trends.",
-    iconColor: "text-orange-400",
-    bgColor: "bg-orange-400/10 border-orange-500/20",
+    icon: ArrowUpRight,
+    label: "Market Lean",
+    sublabel: "Over or Under",
+    description: "The side the sportsbook prices as more likely once the vig is removed. It's the market's view, not an EliteLineup prediction.",
+    iconColor: "text-emerald-400",
+    bgColor: "bg-emerald-400/10 border-emerald-500/20",
   },
   {
     icon: Target,
-    label: "Standard Pick",
-    sublabel: "Solid Value",
-    description: "Below 68% confidence — viable plays with positive expected value based on the data.",
-    iconColor: "text-emerald-400",
-    bgColor: "bg-emerald-400/10 border-emerald-500/20",
+    label: "Market Probability",
+    sublabel: "No-vig %",
+    description: "Each side's implied probability, normalized so Over and Under add up to 100%. Near 50% means the market sees a coin flip.",
+    iconColor: "text-cyan-400",
+    bgColor: "bg-cyan-400/10 border-cyan-500/20",
+  },
+  {
+    icon: ArrowDownRight,
+    label: "No Invented Edge",
+    sublabel: "Honest by design",
+    description: "We don't claim an edge over the book. Use the line and market probability alongside your own research.",
+    iconColor: "text-amber-400",
+    bgColor: "bg-amber-400/10 border-amber-500/20",
   },
 ];
 
 export default function PropInsightsInfo() {
-  usePageMeta({ title: "Prop Bet Insights - AI-Powered Player Prop Analysis", description: "Get AI-driven player prop bet analysis across NBA, NFL, MLB, NHL, and more. Confidence-rated picks with real-time injury and matchup data.", path: "/prop-insights" });
+  usePageMeta({ title: "Prop Bets - Real Sportsbook Lines", description: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side, across every live sport with a props market.", path: "/prop-insights" });
   return (
     <div className="bg-[#0F172A] min-h-screen" data-testid="prop-insights-info-page">
       <div className="relative overflow-hidden">
@@ -138,11 +126,11 @@ export default function PropInsightsInfo() {
               <span className="text-amber-400 text-sm font-black uppercase tracking-widest" data-testid="text-page-label">Prop Insights</span>
             </div>
             <h1 className="text-4xl md:text-5xl font-black text-white tracking-tight leading-tight mb-6" data-testid="text-page-heading">
-              AI-Powered Prop Picks.{" "}
-              <span className="text-amber-400">Every Sport. Every Day.</span>
+              Prop Bets: Real Sportsbook Lines.{" "}
+              <span className="text-amber-400">No Made-Up Numbers.</span>
             </h1>
             <p className="text-lg text-slate-300 leading-relaxed max-w-2xl" data-testid="text-page-description">
-              Our prop betting system analyzes player projections, matchup data, injury reports, and historical trends to deliver confidence-rated picks across NBA, NHL, MLB, NFL, GOLF, and SOCCER — updated daily.
+              Player-prop lines straight from DraftKings Sportsbook, with the vig removed so you can see the market's probability for each side. Covers NBA, NFL and NHL now, and MLB when the season returns.
             </p>
           </div>
         </div>
@@ -154,8 +142,8 @@ export default function PropInsightsInfo() {
             <Star className="w-4 h-4 text-yellow-400 fill-yellow-400" />
           </div>
           <div>
-            <h2 className="text-2xl font-black text-white tracking-tight">Pick Confidence Tiers</h2>
-            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">How we rate our picks</p>
+            <h2 className="text-2xl font-black text-white tracking-tight">How to Read a Line</h2>
+            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">What the numbers mean</p>
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -184,7 +172,7 @@ export default function PropInsightsInfo() {
           </div>
           <div>
             <h2 className="text-2xl font-black text-white tracking-tight">What's Included</h2>
-            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Tools for smarter prop betting</p>
+            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Where the data comes from</p>
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -210,8 +198,8 @@ export default function PropInsightsInfo() {
             <Crown className="w-4 h-4 text-amber-400" />
           </div>
           <div>
-            <h2 className="text-2xl font-black text-white tracking-tight">Picks by Plan</h2>
-            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Unlock more picks as you level up</p>
+            <h2 className="text-2xl font-black text-white tracking-tight">Lines by Plan</h2>
+            <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">See more lines as you level up</p>
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -249,9 +237,9 @@ export default function PropInsightsInfo() {
           <div className="absolute inset-0 bg-gradient-to-r from-amber-950/50 via-slate-900/80 to-emerald-950/40" />
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_bottom_left,_var(--tw-gradient-stops))] from-amber-500/10 via-transparent to-emerald-500/10" />
           <div className="relative z-10 text-center max-w-xl mx-auto">
-            <h2 className="text-2xl md:text-3xl font-black text-white mb-4" data-testid="text-cta-heading">Start Getting Smarter Picks Today</h2>
+            <h2 className="text-2xl md:text-3xl font-black text-white mb-4" data-testid="text-cta-heading">See Today's Prop Lines</h2>
             <p className="text-slate-300 mb-6">
-              Sign up for free and get daily AI-generated prop picks. Upgrade to unlock more picks per sport, the Parlay Builder, and PrizePicks integration.
+              Sign up for free to see real sportsbook prop lines every day. Upgrade to see more lines per sport.
             </p>
             <div className="flex items-center justify-center gap-4 flex-wrap">
               <Link href="/login">

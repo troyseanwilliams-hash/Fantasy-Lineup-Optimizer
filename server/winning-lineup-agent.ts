@@ -75,6 +75,12 @@ function normalizeName(name: string): string {
 
 interface PlayerWithActual extends Player {
   actualPoints: number;
+  /**
+   * false when no pre-game projection existed (ESPN-only pool without a slate
+   * fppg). Such players are excluded from projection-accuracy stats instead of
+   * using actual as the projection, which polluted ratios with perfect 1.0s.
+   */
+  projectionKnown?: boolean;
 }
 
 function solveOptimalLineup(pool: PlayerWithActual[], sport: string, platform: "draftkings" | "fanduel" | "yahoo" = "draftkings"): {
@@ -147,6 +153,7 @@ function computeInsights(lineup: PlayerWithActual[], pool: PlayerWithActual[], s
   const totalSalary = lineup.reduce((s, p) => s + p.salary, 0);
   const totalActualPoints = lineup.reduce((s, p) => s + p.actualPoints, 0);
   const totalProjectedPoints = lineup.reduce((s, p) => s + Number(p.projectedPoints), 0);
+  const withProjection = lineup.filter(p => p.projectionKnown !== false);
 
   const avgSalary = Math.round(totalSalary / lineup.length);
   const salaryUtilization = Math.round((totalSalary / config.salaryCap) * 1000) / 10;
@@ -179,7 +186,7 @@ function computeInsights(lineup: PlayerWithActual[], pool: PlayerWithActual[], s
     else                                  salaryRanges.premium++;
   }
 
-  const projectionAccuracy = lineup.map(p => ({
+  const projectionAccuracy = withProjection.map(p => ({
     name: p.name,
     projected: Number(p.projectedPoints),
     actual: p.actualPoints,
@@ -195,7 +202,7 @@ function computeInsights(lineup: PlayerWithActual[], pool: PlayerWithActual[], s
     .map(p => ({ name: p.name, salary: p.salary, actual: p.actualPoints, value: Math.round((p.actualPoints / (p.salary / 1000)) * 100) / 100 }))
     .sort((a, b) => b.value - a.value);
 
-  const boostAnalysis = lineup.map(p => ({
+  const boostAnalysis = withProjection.map(p => ({
     name: p.name,
     boostScore: Number(p.boostScore) || 0,
     boostReason: p.boostReason || "",
@@ -239,6 +246,7 @@ export async function analyzeCompletedSlate(sport: string, slateDate: string, pl
     }
 
     // filter history by platform so FD/Yahoo analysis doesn't use DK salaries
+    // Windowed to recent slates (60 days); NFL rows matched via slate kickoff date.
     const history = await storage.getPlayerHistoryBySport(sport, 10000);
     const allSlateRecords = selectSlateHistory(history, await storage.getSlates(), sport, platform, slateDate);
 
@@ -351,6 +359,9 @@ export async function analyzeCompletedSlate(sport: string, slateDate: string, pl
         };
         const position = salaryInfo?.position ?? (defaultPositions[sport] || "UTIL");
 
+        // Only a real pre-game number counts as a projection (fppg "0" = unknown).
+        const knownFppg = salaryInfo && Number(salaryInfo.fppg) > 0 ? salaryInfo.fppg : null;
+
         matchCount++;
         pool.push({
           id: autoId++,
@@ -359,8 +370,9 @@ export async function analyzeCompletedSlate(sport: string, slateDate: string, pl
           team: actual.team,
           position,
           salary,
-          fppg: salaryInfo?.fppg ?? String(actual.points),
-          projectedPoints: salaryInfo?.fppg ?? String(actual.points),
+          fppg: knownFppg ?? "0",
+          projectedPoints: knownFppg ?? "0",
+          projectionKnown: knownFppg !== null,
           opponent: "",
           gameInfo: "",
           injuryStatus: null,

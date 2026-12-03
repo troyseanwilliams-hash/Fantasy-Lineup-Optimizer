@@ -81,7 +81,7 @@ export default function Privacy() {
             </p>
             <ul className="list-disc list-inside space-y-2 pl-4">
               <li><span className="text-white font-medium">DraftKings:</span> We reference publicly available player salaries, contest structures, and scoring rules to generate optimized lineups. We are not affiliated with or endorsed by DraftKings.</li>
-              <li><span className="text-white font-medium">PrizePicks:</span> We reference publicly available player projections and prop lines to power our PrizePicks builder tools. We are not affiliated with or endorsed by PrizePicks.</li>
+              <li><span className="text-white font-medium">The Odds API:</span> We retrieve DraftKings Sportsbook player-prop lines through The Odds API to power our Prop Bets page. No personal information is sent to this service.</li>
               <li><span className="text-white font-medium">Sports Data Providers:</span> We use third-party APIs to obtain player statistics, injury reports, and game schedules.</li>
               <li><span className="text-white font-medium">Payment Processors:</span> Subscription payments are handled by trusted third-party payment processors that maintain their own privacy and security practices.</li>
               <li><span className="text-white font-medium">Analytics Providers:</span> We may use third-party analytics services to understand platform usage patterns.</li>

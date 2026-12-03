@@ -5,7 +5,7 @@ import {
   ArrowUpRight, ArrowDownRight, Archive, Crown, Trophy, Dribbble,
   Activity, Target, Lock, Sparkles, Star, Flame, Shield, Swords, Flag,
   Radio, Circle, Brain, Upload, BarChart3, Layers, Dice5, HelpCircle,
-  CalendarClock, ChevronRight
+  ChevronRight
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { usePageMeta } from "@/hooks/use-page-meta";
@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Link } from "wouter";
-import { ACTIVE_SPORTS, COMING_SOON_SPORTS, FEATURE_VISIBILITY, PUBLIC_SIGNUP_ENABLED } from "@shared/platform-config";
+import { ACTIVE_SPORTS, FEATURE_VISIBILITY, PUBLIC_SIGNUP_ENABLED } from "@shared/platform-config";
 import type { Slate } from "@shared/schema";
 import { parseGameInfo, sanitizeGameInfo } from "@/lib/game-info";
 import { TutorialOverlay, useTutorial } from "@/components/TutorialOverlay";
@@ -664,10 +664,10 @@ function DailyPicksCompact() {
   const lockedCount = data?.props?.filter(p => p.isLocked).length || 0;
   const tier = data?.tier || "free";
 
-  function getConfidenceValue(c: string): number {
-    if (c === "high") return 85;
-    if (c === "medium") return 65;
-    return 45;
+  // `confidence` holds the no-vig market probability (%) of the leaning side.
+  function getMarketProbability(c: string): number {
+    const n = parseFloat(c);
+    return Number.isFinite(n) ? Math.round(n) : 50;
   }
 
   return (
@@ -678,13 +678,13 @@ function DailyPicksCompact() {
             <Sparkles className="w-4 h-4 text-amber-400" />
           </div>
           <div>
-            <h2 className="text-lg font-black text-white tracking-tight">AI Prop Picks</h2>
-            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Machine learning confidence analysis</p>
+            <h2 className="text-lg font-black text-white tracking-tight">Prop Bets</h2>
+            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">DraftKings Sportsbook lines · no-vig market probability</p>
           </div>
         </div>
         <Link href="/props">
           <Button variant="ghost" size="sm" className="text-amber-400 font-bold gap-1 text-xs" data-testid="view-all-props">
-            All Picks <ArrowRight className="w-3.5 h-3.5" />
+            All Props <ArrowRight className="w-3.5 h-3.5" />
           </Button>
         </Link>
       </div>
@@ -702,37 +702,44 @@ function DailyPicksCompact() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           {visibleProps.map(prop => {
             const isOver = prop.pick.toLowerCase().includes("over") || prop.pick.toLowerCase().includes("more");
-            const confVal = getConfidenceValue(prop.confidence);
-            const dotClass = prop.confidence === "high" ? "bg-volt-400" : prop.confidence === "medium" ? "bg-amber-400" : "bg-slate-400";
-            const textClass = prop.confidence === "high" ? "text-volt-400" : prop.confidence === "medium" ? "text-amber-400" : "text-slate-400";
-            const barClass = prop.confidence === "high" ? "from-volt-500 to-volt-400" : prop.confidence === "medium" ? "from-amber-500 to-amber-400" : "from-slate-500 to-slate-400";
+            const confVal = getMarketProbability(prop.confidence);
+            const strongLean = confVal >= 60;
+            const dotClass = strongLean ? "bg-volt-400" : confVal >= 55 ? "bg-amber-400" : "bg-slate-400";
+            const textClass = strongLean ? "text-volt-400" : confVal >= 55 ? "text-amber-400" : "text-slate-400";
+            const barClass = strongLean ? "from-volt-500 to-volt-400" : confVal >= 55 ? "from-amber-500 to-amber-400" : "from-slate-500 to-slate-400";
             return (
               <Card
                 key={prop.id}
                 className={`relative overflow-hidden p-4 ${
-                  prop.confidence === "high"
+                  strongLean
                     ? "bg-gradient-to-br from-volt-950/30 to-slate-900/50 border-volt-800/20"
                     : "bg-slate-800/40 border-border"
                 }`}
                 data-testid={`daily-pick-${prop.id}`}
               >
-                {prop.confidence === "high" && (
+                {strongLean && (
                   <div className="absolute top-0 left-0 w-full h-0.5 bg-gradient-to-r from-volt-500 to-volt-500/0" />
                 )}
                 <div className="flex items-center justify-between gap-2 mb-2.5">
                   <Badge className="bg-slate-700/50 text-slate-300 border-slate-600/50 text-[10px] font-black px-1.5 py-0">{prop.sport}</Badge>
                   <div className="flex items-center gap-1.5">
                     <div className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />
-                    <span className={`text-[10px] font-black uppercase ${textClass}`} data-testid={`pick-confidence-${prop.id}`}>{confVal}%</span>
+                    <span className={`text-[10px] font-black uppercase ${textClass}`} data-testid={`pick-confidence-${prop.id}`} title="No-vig market probability">{confVal}% mkt</span>
                   </div>
                 </div>
 
                 <p className="text-sm font-bold text-white truncate">{prop.playerName}</p>
                 <div className="flex items-center gap-1.5 mt-0.5 mb-3">
-                  <TeamLogo team={prop.team} sport={prop.sport} size={14} />
-                  <span className="text-[10px] text-slate-500 font-bold">vs</span>
-                  <TeamLogo team={prop.opponent} sport={prop.sport} size={14} />
-                  <span className="text-[10px] text-slate-500 font-bold">{prop.opponent}</span>
+                  {prop.team && prop.opponent ? (
+                    <>
+                      <TeamLogo team={prop.team} sport={prop.sport} size={14} />
+                      <span className="text-[10px] text-slate-500 font-bold">vs</span>
+                      <TeamLogo team={prop.opponent} sport={prop.sport} size={14} />
+                      <span className="text-[10px] text-slate-500 font-bold">{prop.opponent}</span>
+                    </>
+                  ) : (
+                    <span className="text-[10px] text-slate-500 font-bold truncate">{prop.gameInfo}</span>
+                  )}
                 </div>
 
                 <div className="h-1 bg-slate-800/60 rounded-full overflow-hidden mb-2.5">
@@ -752,7 +759,7 @@ function DailyPicksCompact() {
         </div>
       ) : (
         <Card className="bg-slate-800/30 border-border p-6 text-center">
-          <p className="text-sm text-slate-400 font-bold">No picks available today</p>
+          <p className="text-sm text-slate-400 font-bold">No sportsbook lines posted yet today</p>
         </Card>
       )}
 
@@ -760,7 +767,7 @@ function DailyPicksCompact() {
         <div className="mt-3 flex items-center justify-between bg-gradient-to-r from-amber-900/20 to-slate-900/30 border border-amber-800/20 rounded-lg px-4 py-2.5" data-testid="picks-upgrade-banner">
           <div className="flex items-center gap-2">
             <Lock className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-xs text-slate-300 font-bold">{lockedCount} more picks available</span>
+            <span className="text-xs text-slate-300 font-bold">{lockedCount} more props available</span>
           </div>
           {tier === "free" ? (
             <Link href="/pricing">
@@ -1258,50 +1265,6 @@ function DraftHubHero() {
   );
 }
 
-function NFLFallTeaser() {
-  return (
-    <div className="max-w-5xl mx-auto mb-16" data-testid="nfl-fall-teaser">
-      <div className="relative rounded-2xl overflow-hidden nfl-gradient p-8">
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_60%_80%_at_80%_50%,rgba(59,130,246,0.08),transparent)]" />
-        <div className="relative z-10 flex flex-col md:flex-row items-center gap-6">
-          <div className="flex-1">
-            <div className="flex items-center gap-2 mb-3">
-              <CalendarClock className="w-4 h-4 text-blue-400" />
-              <span className="text-[11px] font-black text-blue-400 uppercase tracking-widest">Coming Fall 2026</span>
-            </div>
-            <h3 className="text-2xl md:text-3xl font-black text-white mb-2">
-              NFL MME Optimizer
-            </h3>
-            <p className="text-slate-400 text-sm leading-relaxed mb-4">
-              Multi-entry max optimizer for DraftKings NFL contests. Generate 20–150 diversified lineups with exposure controls, QB-WR stacking, correlation engine, and ownership leverage — ready for Week 1.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {["DraftKings", "Up to 150 Lineups", "Exposure Control", "QB Stacks", "GPP & Cash"].map(tag => (
-                <span key={tag} className="text-[11px] font-bold text-blue-300 bg-blue-500/10 border border-blue-500/20 px-2.5 py-1 rounded-full">{tag}</span>
-              ))}
-            </div>
-          </div>
-          <div className="shrink-0 flex flex-col gap-2">
-            <Link href="/nfl-mme">
-              <button className="flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm transition-colors shadow-lg shadow-blue-600/20">
-                <Shield className="w-4 h-4" />
-                Preview NFL MME
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </Link>
-            {FEATURE_VISIBILITY.draftHub && <Link href="/nfl-draft">
-              <button className="flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 font-black text-sm transition-colors">
-                🏈 Fantasy Draft Hub
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </Link>}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function LandingTopPlays() {
   const [activeSport, setActiveSport] = useState(ACTIVE_SPORTS[0] || "NBA");
   const { data, isLoading } = useQuery<LandingResponse>({
@@ -1459,11 +1422,11 @@ export default function Home() {
       { id: "ownership", icon: BarChart3, title: "Ownership heatmap", text: "See projected ownership by position across any slate. Spot the chalk and the contrarian pivots." },
       { id: "dk-vault", icon: Upload, title: "DK Vault", text: "Import your DraftKings contest entries, edit rosters, bulk regenerate and export back to a DK-ready CSV." },
       { id: "win-agent", icon: Brain, title: "Winning Lineup Agent", text: "Builds hindsight-optimal lineups from real box scores and tunes future projections from what it learns." },
-      { id: "props", icon: TrendingUp, title: "Props and PrizePicks", text: "Prop analysis and an entry builder with live projections and confidence ratings." },
+      { id: "props", icon: TrendingUp, title: "Prop Bets", text: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side." },
     ];
     const platforms = [
       { id: "dk", icon: Zap, name: "DraftKings", text: "Real salaries, LP-based optimization and instant lineup building." },
-      { id: "pp", icon: TrendingUp, name: "PrizePicks", text: "Entry builder with live projections and smart pick combinations." },
+      { id: "props", icon: TrendingUp, name: "Prop Bets", text: "Real sportsbook lines from DraftKings Sportsbook, refreshed through the day." },
     ];
     return (
       <div className="relative bg-[#0B0F14] text-slate-100" data-testid="landing-page">
@@ -1522,7 +1485,6 @@ export default function Home() {
 
           {FEATURE_VISIBILITY.draftHub && <DraftHubHero />}
           <LandingTopPlays />
-          {COMING_SOON_SPORTS.includes("NFL") && <NFLFallTeaser />}
 
           <section className="py-14" id="platforms">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

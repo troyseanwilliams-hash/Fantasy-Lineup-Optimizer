@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { usePageMeta } from "@/hooks/use-page-meta";
 import {
-  Zap, Target, TrendingUp, Shield, BarChart3, Users,
+  Zap, Target, Shield, BarChart3, Users,
   Dribbble, Activity, Flag, ArrowRight, Sparkles, Mail
 } from "lucide-react";
 
@@ -17,17 +17,10 @@ const FEATURES = [
   },
   {
     icon: Target,
-    title: "Prop Pick Engine",
-    description: "AI-driven prop bet analysis across all major sports. Get confidence-rated picks on player props with real-time injury and matchup data.",
+    title: "Prop Bets",
+    description: "Real DraftKings Sportsbook player-prop lines, with the vig removed so you can see the market's probability for each side.",
     color: "text-amber-400",
     bg: "from-amber-500/20 to-amber-500/5",
-  },
-  {
-    icon: TrendingUp,
-    title: "PrizePicks Builder",
-    description: "Build optimized PrizePicks entries with our correlation engine. Find the best combos backed by statistical edge and trend analysis.",
-    color: "text-cyan-400",
-    bg: "from-cyan-500/20 to-cyan-500/5",
   },
 ];
 
@@ -52,15 +45,15 @@ const REASONS = [
     description: "Whether you're a casual player or a high-volume grinder, our tiered plans give you the tools to compete at every level.",
   },
   {
-    title: "Multi-Platform Support",
-    description: "Optimized for DraftKings classic contests and PrizePicks flex plays. One platform, multiple ways to win.",
+    title: "Built for DraftKings",
+    description: "Optimized for DraftKings classic and showdown contests, with real DraftKings Sportsbook prop lines alongside.",
   },
 ];
 
 export default function About() {
   usePageMeta({
     title: "About EliteLineup AI",
-    description: "Learn about EliteLineup AI, the advanced DFS lineup optimizer powered by Monte Carlo simulations, AI-driven prop analysis, and real-time data for DraftKings.",
+    description: "Learn about EliteLineup AI, the advanced DFS lineup optimizer powered by Monte Carlo simulations, real sportsbook prop lines, and real-time data for DraftKings.",
     path: "/about",
   });
   return (
@@ -82,7 +75,7 @@ export default function About() {
               <span className="text-emerald-400">Sharper Picks.</span>
             </h1>
             <p className="text-lg text-slate-300 leading-relaxed max-w-2xl" data-testid="text-about-mission">
-              EliteLineup AI is an AI-powered daily fantasy sports optimizer built for DraftKings and PrizePicks players. We combine advanced statistical models with real-time data to help you make smarter lineup decisions and find edges the market misses.
+              EliteLineup AI is an AI-powered daily fantasy sports optimizer built for DraftKings players. We combine advanced statistical models with real-time data to help you make smarter lineup decisions and find edges the market misses.
             </p>
           </div>
         </div>
@@ -98,7 +91,7 @@ export default function About() {
             <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Tools designed to give you an edge</p>
           </div>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {FEATURES.map((feature) => {
             const Icon = feature.icon;
             return (

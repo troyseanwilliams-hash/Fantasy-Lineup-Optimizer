@@ -2,7 +2,7 @@
 
 ## Overview
 
-EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on DraftKings, FanDuel, and Yahoo. It provides advanced tools for lineup optimization, prop betting, parlay building, and PrizePicks entry optimization across major sports like NBA, NHL, GOLF, MLB, NFL, and SOCCER. The platform utilizes Linear Programming based on player projections to generate optimal lineups, aiming to enhance users' DFS strategies and improve success rates through data-driven insights.
+EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on DraftKings. It provides lineup optimization tools plus a Prop Bets page of real DraftKings Sportsbook player-prop lines, across NBA, NFL, NHL and GOLF (SOCCER coming soon, MLB off-season). The platform utilizes Linear Programming based on player projections to generate optimal lineups, aiming to enhance users' DFS strategies and improve success rates through data-driven insights.
 
 ### Draft Hub (July 2026 expansion)
 - **Mock Draft Simulator**: practice drafts vs AI opponents (ADP softmax + roster needs + position runs + late-round K/DST), any slot/size/scoring, graded results with projected league standings. Gated like Live Draft.
@@ -18,6 +18,13 @@ EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on Dr
 - ACTIVE: NBA, NFL, NHL, GOLF. COMING_SOON: SOCCER (in season, waiting on a real projection source). OFF_SEASON: MLB. Draft Hub hidden (`FEATURE_VISIBILITY.draftHub = false`).
 - DraftKings only for customers (`FANDUEL_ENABLED = false`, Yahoo removed).
 
+### Prop Bets (Dec 2026)
+- `/props` shows only real DraftKings Sportsbook player-prop lines from The Odds API (`server/odds-api.ts`, `generateDailyProps` in `server/routes.ts`). Requires `ODDS_API_KEY`; with no key or no posted lines nothing is written and the page shows an empty state. No synthetic/fallback lines.
+- Supported sports: `PROPS_SUPPORTED_SPORTS` (NBA, NFL, NHL, MLB) intersected with `ACTIVE_SPORTS` → `PROPS_ACTIVE_SPORTS` (GOLF has no props feed and is hidden on the page).
+- `props.confidence` stores the no-vig market probability (%) of `props.pick`, the side with the higher no-vig probability ("market lean"). It is not a model prediction. Player team is resolved from the DK player pool by normalized name; unresolved players have `team = ""` and the page shows the matchup.
+- NFL prop lines also feed the market projection blend (`server/market-projections.ts`).
+- Removed Dec 2026: the pick'em entry builder and board (no real integration; its legacy entries table stays in `shared/schema.ts` so data isn't dropped), Parlay Builder (synthesized odds), NFL MME preview (mock data), `/api/golf-analysis` (seeded-random weather/course fit). `/nfl-draft` redirects to `/` while `FEATURE_VISIBILITY.draftHub` is false.
+
 ### Email (Resend, Dec 2026)
 - `server/email.ts` sends through Resend's REST API from `EliteLineup AI <noreply@elitelineup.com>`. No npm package needed.
 - Secrets: `RESEND_API_KEY` (required to send), optional `EMAIL_FROM`, `EMAIL_REPLY_TO`, `APP_URL` (defaults to https://elitelineup.com). Without the key, emails are logged and skipped.
@@ -32,6 +39,15 @@ EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on Dr
 - If the LP picks players that can't fill every DK slot (dual-position double counting in NBA, NHL, soccer), that set is cut and the LP re-solves (up to `MAX_SLOT_REPAIR_ATTEMPTS`).
 - Golf slates without published DK salaries are skipped. Salaries are never estimated.
 - Tests: `npx tsx --test tests/dk-classic-sports.test.ts`.
+
+### Projections data (Dec 2026)
+- **Hook**: `applyProjectionSignals()` (`server/projection-signals.ts`) runs once in every projection chain in `routes.ts`, right after `applyMarketProjectionBlend()`. It applies player-prop projections (NBA/NHL, NFL fallback) and then NFL weather.
+- **Player props** (`server/odds-props-feed.ts`, `server/prop-projections.ts`): The Odds API event odds for NBA/NHL/NFL games starting in the next 36h (DraftKings first, then FanDuel), kept in memory. Lines are converted to expected DK points and blended: `final = (1−w)·model + w·prop`. A prop projection outside 0.5–1.8× the model is ignored. NFL players already blended by `market-projections.ts` are skipped. A cron runs every 15 min: each sport refreshes hourly, plus one forced refresh 30–60 min before the earliest DK main slate locks.
+  - Env: `ODDS_API_KEY` (no key = no-op), `PROP_BLEND_WEIGHT` (default 0.5), `ODDS_PROPS_MAX_EVENTS_PER_RUN` (10), `ODDS_PROPS_REFRESH_MIN` (60), `ODDS_PROPS_MIN_REMAINING` (200; the feed stops when `x-requests-remaining` drops below this and probes again hourly or next month), `ODDS_PROPS_PACING=0` turns off the even daily spread of credits, `PROP_PROJECTIONS_DISABLED=1` turns it off.
+  - Cost: each event call costs about one credit per market (NBA 7, NHL 6, NFL 6). Events more than 12h away are re-pulled at most every 6h. The `/events` listing is free. Status: `GET /api/props/feed-status`.
+- **NFL weather** (`server/weather.ts`): National Weather Service hourly forecast for the home stadium, averaged over kickoff to kickoff+3h. Domes and retractable roofs (unknown roof state), including SoFi, get 1.0. Wind buckets (10–15 / 16–25 / 25+ mph) follow Covers' study of 2,720 outdoor games. Rain or snow applies at ≥60% precipitation chance. The result is clamped to 0.75–1.10. Players whose projection already has a market blend, and the sim paths (which scale by Vegas implied totals), get half the effect. Forecasts are cached 60 min; the forecast URL for each stadium is cached 7 days. Requests stop waiting after `NFL_WEATHER_TIMEOUT_MS` (default 2500) and run without the adjustment. `NFL_WEATHER_DISABLED=1` turns it off. Public endpoint: `GET /api/weather/nfl?slateId=`. International games use the home team's stadium (known gap).
+- **Backtest**: `npm run backtest -- --sport NBA --days 30 [--cash-line 280] [--gpp-win 360] [--contests contests.csv] [--exclude-zero]`. It is read-only. It reports MAE/RMSE/r/bias/calibration slope for DK FPPG, the stored projection, and the history snapshot, by salary tier and position. It also scores cash and GPP `solveLineup` lineups against actual points and against the hindsight-optimal lineup. Output goes to stdout and `./backtest-<sport>-<date>.csv`. The contests CSV columns are `date,sport,cash_line,winning_score`.
+- Tests: `npx tsx --test tests/prop-projections.test.ts tests/weather.test.ts`.
 
 ## User Preferences
 
@@ -63,7 +79,7 @@ Preferred communication style: Simple, everyday language.
 - **Non-Main Slate Repopulation**: After main seed, non-main DK slates with 0 players (kept because of associated lineups) are automatically repopulated via `fetchDKSlateByDraftGroup`, with a 3-hour expiry guard and metadata refresh.
 - **Sim Pool Parity**: Both Pro Optimizer Sim and Vault ReSim use the full player pool (no artificial trimming) with identical projection pipelines (boosts, ceiling, leverage, historical, DvP, Vegas). Sim Regenerate LP solves use 70/30 blended sim/base projections to anchor candidates near optimizer quality, with an auto-calculated projection floor (85% of baseline optimal) filtering weak candidates.
 - **Min/Max Player Exposure**: Per-player and global min/max exposure controls across Pro Optimizer, Sim Optimizer, Sim Regenerate, and Bulk Regenerate. Min exposure guarantees a player appears in at least X% of lineups; max exposure caps appearances. Global min applies only to players already appearing in selections. Validated frontend-side (min ≤ max). Exposure tracking panel shows both min/max limit violations.
-- **Player Swap**: One-click player swaps within generated lineups and PrizePicks entries.
+- **Player Swap**: One-click player swaps within generated lineups.
 - **DK Entries Import**: CSV import for DraftKings entries (Champion tier).
 - **Slate Override**: Vault Regenerate and ReSim support overriding the player pool slate, with a frontend slate selector dropdown and backend sport/platform compatibility validation.
 - **Bulk Regenerate**: Regenerates multiple selected lineups using advanced optimization.
@@ -80,7 +96,7 @@ Preferred communication style: Simple, everyday language.
 - **Player Configuration**: Per-user, per-slate overrides for custom projections, boosts, locks, exclusions, and per-player min/max exposure limits. Exposure overrides persist and apply automatically across all optimizers (Pro, Sim, Bulk Regenerate, Sim Regenerate). Includes platform selector (DraftKings/FanDuel/Yahoo) defaulting to DraftKings. Uses `includeStarted=true` to show all active slates regardless of grace period. Slate selector dropdown filters displayed players by specific slate (shown when multiple slates exist for the platform), while all overrides save universally to the main slate via DraftKings player ID cross-reference.
 - **Lineup Grading**: Client-side engine assigns grades based on projected score, efficiency, construction, ceiling, and player health.
 - **Live Score Tracker**: Real-time tracking of lineup performance with per-player scoring breakdowns using ESPN box scores.
-- **Notification Preferences**: Configurable email/SMS alerts.
+- **Notification Preferences**: Email on/off and injury alerts (SMS, scoring-milestone and pre-game toggles removed; nothing sent them).
 - **Performance Dashboard**: Displays aggregate performance stats, "Today's Activity," and historical data.
 - **GatedContent Component**: Manages feature access based on subscription tier.
 - **Showdown Builder**: Single-game DFS lineup optimization (CPT/FLEX or MVP/FLEX formats) with a dedicated Showdown Sim Mode.
@@ -117,7 +133,7 @@ Preferred communication style: Simple, everyday language.
 - **Sitemap**: Dynamic XML sitemap at `/sitemap.xml` served from `server/routes.ts`.
 - **Robots.txt**: Served from `server/routes.ts`, blocks `/admin`, `/optimizer/`, `/optimizer-pro/`, `/api/`.
 - **Canonical URLs**: Set per-page via the `usePageMeta` hook.
-- **Pages with SEO**: Home, Pricing, About, Terms, Privacy, Login, Lineup Builder, Prop Insights, Track Record, Sim Guide.
+- **Pages with SEO**: Home, Pricing, About, Terms, Privacy, Login, Lineup Builder, Prop Insights, Sim Guide.
 
 ## External Dependencies
 
@@ -125,8 +141,6 @@ Preferred communication style: Simple, everyday language.
 - **Stripe**: Payment gateway.
 - **DraftKings Public API**: DFS data source.
 - **ESPN Public API**: Live sports news and scores.
-- **PrizePicks Public API**: Player prop projections.
-- **The Odds API**: Game totals and implied team totals.
-- **RotoWire API**: Yahoo DFS data source.
+- **The Odds API**: Game totals and implied team totals, and DraftKings Sportsbook player-prop lines (the only source for Prop Bets; needs `ODDS_API_KEY`).
 - **lineups.com Public API**: NBA starting lineup data.
 - **NPM Packages**: `drizzle-orm`, `javascript-lp-solver`, `express`, `bcryptjs`, `stripe`, `@tanstack/react-query`, `zod`, `wouter`, `shadcn/ui`.

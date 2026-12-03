@@ -13,11 +13,12 @@ import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
 import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
 import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
 import { applyMarketProjectionBlend } from "./market-projections";
+import { applyProjectionSignals } from "./projection-signals";
 import { generateFieldLineups, computeTournamentEV, type TournamentEVResult } from "./tournament-ev";
 
 function getSessionUserId(req: Request): string | null {
@@ -27,11 +28,10 @@ function isLoggedIn(req: Request): boolean {
   return !!getSessionUserId(req);
 }
 
-import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, type Alert, proOptimizationConstraintSchema, insertPrizePicksEntrySchema } from "@shared/schema";
+import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, type Alert, proOptimizationConstraintSchema } from "@shared/schema";
 import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
-import { fetchAllPropsForSport, type ParsedProp } from "./odds-api";
+import { fetchAllPropsForSport, normalizePropPlayerName, type ParsedProp } from "./odds-api";
 import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
-import { fetchPrizePicksProjections, getSupportedPPSports, buildAIEntries, analyzeManualPicks, generateProjectionsFromPlayers, getLineMovements } from "./prizepicks";
 import { fetchBDLStats, normalizeName } from "./balldontlie-stats";
 import { refreshRecentlyPlayed, getRecentlyPlayedCache, normalizePlayerName } from "./espn-activity";
 import { calculateOwnership, computeOwnershipForPlayers, type ContestType } from "./ownership-engine";
@@ -45,7 +45,7 @@ import { nflPortfolioSettingsSchema, type NflPortfolioSettings, type NflPortfoli
 import { buildVegasContext } from "./vegas-client";
 import { buildDvPContext, applyDvPToProjections, buildOpponentMap } from "./dvp-client";
 import { findContrarianPlays } from "./contrarian-plays";
-import { fetchStartingLineups, getStartingLineupsData, clearLineupsCache } from "./lineups-ingest";
+import { fetchStartingLineups, getStartingLineupsData, clearLineupsCache, isLineupsComProjection } from "./lineups-ingest";
 import { projectionAccuracyRouter } from "./projection-accuracy-route";
 import { registerRevenueRoutes, sportScopeViolation } from "./revenue";
 import { APP_URL, injuryAlertEmail, isEmailConfigured, sendEmail } from "./email";
@@ -347,13 +347,24 @@ function serializeFavoriteStack(stack: FavoriteStack) {
 
 type ScoutSignalMap = Map<string, { signal_type: string; boost_value: number }>;
 
+// Scout signals that mean the player himself will not play.
+const SCOUT_OUT_SIGNALS = new Set(["out", "starter_out"]);
+
 function buildScoutMap(sport: string): ScoutSignalMap {
   const signals = getCachedSignals(sport);
   const map: ScoutSignalMap = new Map();
   for (const sig of signals) {
     const key = sig.player_name.toLowerCase();
     const existing = map.get(key);
-    const boostValue = sig.signal_type === "out" ? 0 : Number(sig.boost_value);
+    // An "out" signal always wins, regardless of any (larger) boost a player
+    // also picked up as an injured teammate's beneficiary. Previously "out" had
+    // boost 0 and lost the largest-|boost| comparison to any injury_opp signal.
+    if (existing && SCOUT_OUT_SIGNALS.has(existing.signal_type)) continue;
+    if (SCOUT_OUT_SIGNALS.has(sig.signal_type)) {
+      map.set(key, { signal_type: "out", boost_value: 0 });
+      continue;
+    }
+    const boostValue = Number(sig.boost_value);
     if (!Number.isFinite(boostValue)) continue;
     if (!existing || Math.abs(boostValue) > Math.abs(existing.boost_value)) {
       map.set(key, { signal_type: sig.signal_type, boost_value: boostValue });
@@ -366,10 +377,68 @@ function applyScoutToProjection(pts: number, playerName: string, scoutMap: Scout
   if (hasCustomProjection) return pts;
   const sig = scoutMap.get(playerName.toLowerCase());
   if (!sig) return pts;
-  if (sig.signal_type === "out") return 0;
-  const pct = sig.boost_value * 0.015;
-  const clamped = Math.max(-0.15, Math.min(0.15, pct));
+  if (SCOUT_OUT_SIGNALS.has(sig.signal_type)) return 0;
+  // ai-scout boost_value is in DFS POINTS (see ScoutSignal.boost_value; every
+  // signal type that carries one — injury_opp — is computed as projected pts).
+  // Convert to a relative change against this player's projection instead of
+  // the old `pts × 1.5%` which treated points as percentage units.
+  const rel = sig.boost_value / Math.max(pts, 1);
+  const clamped = Math.max(-0.15, Math.min(0.15, rel));
   return Math.round(pts * (1 + clamped) * 10) / 10;
+}
+
+/**
+ * Confirmed-starter bump (+5%) shared by every projection chain. NBA players
+ * whose projection came from lineups.com already have their starting role
+ * priced in, so they don't get the bump again (no stacking).
+ */
+function getsConfirmedStarterBump(p: Pick<Player, "id" | "isConfirmedStarter" | "projectedPoints">, sport: string): boolean {
+  if (!p.isConfirmedStarter) return false;
+  if (sport.toUpperCase() === "NBA" && isLineupsComProjection(p.id, Number(p.projectedPoints))) return false;
+  return true;
+}
+
+// Bounds on the cumulative effect of the per-player adjustment chain.
+const PROJECTION_DRIFT_MIN = 0.70;
+const PROJECTION_DRIFT_MAX = 1.35;
+
+/**
+ * Cap total multiplicative drift of the shared per-player chain (starter bump,
+ * boostScore, AI scout, actual-blend, winning-lineup blend, outperformer,
+ * historical adjustments) to [0.70, 1.35] × the pre-chain baseline.
+ * Several of those stages are driven by the same actual-vs-projection signal,
+ * so without a cap one hot/cold history gets stacked multiple times.
+ *
+ * Baseline = raw projection × the injury discount the chain applies (so a
+ * Questionable ×0.75 isn't fought by the floor). Exempt: user custom
+ * projections / user boost overrides (`isUserAdjusted`) and players at 0
+ * (out / missed cut) — the cap never revives a zeroed player.
+ */
+/** A user override that sets or boosts the projection (exempt from the drift cap). */
+function isUserProjectionOverride(o: { customProjection?: unknown; boostPercent?: number | null } | undefined | null): boolean {
+  return !!o && (o.customProjection != null || (o.boostPercent ?? 0) > 0);
+}
+
+function capProjectionDrift<T extends { id: number; projectedPoints: string }>(
+  pool: T[],
+  basePlayers: Pick<Player, "id" | "projectedPoints" | "injuryStatus">[],
+  isUserAdjusted: (playerId: number) => boolean,
+): T[] {
+  const baseline = new Map<number, number>();
+  for (const p of basePlayers) {
+    const raw = Number(p.projectedPoints);
+    const injury = p.injuryStatus === "Questionable" || p.injuryStatus === "GTD" ? 0.75
+      : p.injuryStatus === "Probable" || p.injuryStatus === "DTD" ? 0.9 : 1;
+    baseline.set(p.id, raw * injury);
+  }
+  return pool.map(p => {
+    if (isUserAdjusted(p.id)) return p;
+    const base = baseline.get(p.id);
+    const proj = Number(p.projectedPoints);
+    if (base === undefined || !(base > 0) || !(proj > 0)) return p;
+    const capped = Math.max(base * PROJECTION_DRIFT_MIN, Math.min(base * PROJECTION_DRIFT_MAX, proj));
+    return capped === proj ? p : ({ ...p, projectedPoints: (Math.round(capped * 10) / 10).toString() } as T);
+  });
 }
 
 export async function registerRoutes(
@@ -384,7 +453,7 @@ export async function registerRoutes(
     if (ACTIVE_SPORTS.includes("MLB")) return next();
     const unavailable = () => res.status(403).json({ message: "MLB is disabled for the off-season. Saved lineups and history remain available." });
     const requestedSport = String(req.body?.sport || req.query.sport || "").toUpperCase();
-    if (requestedSport === "MLB" || /\/(?:news|scores|props|prizepicks|scout)\/mlb(?:\/|$)/i.test(req.path)) return unavailable();
+    if (requestedSport === "MLB" || /\/(?:news|scores|props|scout)\/mlb(?:\/|$)/i.test(req.path)) return unavailable();
     try {
       const building = req.method === "POST" && /optimiz|generat|showdown/i.test(req.path);
       const slatePath = req.path.match(/^\/slates\/(\d+)(?:\/|$)/);
@@ -437,7 +506,6 @@ export async function registerRoutes(
       { loc: "/lineup-builder", priority: "0.9", changefreq: "weekly" },
       { loc: "/prop-insights", priority: "0.9", changefreq: "weekly" },
       { loc: "/sim-guide", priority: "0.7", changefreq: "monthly" },
-      { loc: "/track-record", priority: "0.7", changefreq: "daily" },
       { loc: "/login", priority: "0.6", changefreq: "monthly" },
       { loc: "/terms", priority: "0.3", changefreq: "yearly" },
       { loc: "/privacy", priority: "0.3", changefreq: "yearly" },
@@ -1068,7 +1136,7 @@ export async function registerRoutes(
       if (override?.boostPercent && override.boostPercent > 0) {
         proj = Math.round(proj * (1 + override.boostPercent / 100) * 10) / 10;
       }
-      if (p.isConfirmedStarter) proj = Math.round(proj * 1.05 * 10) / 10;
+      if (getsConfirmedStarterBump(p, slate.sport)) proj = Math.round(proj * 1.05 * 10) / 10;
       if (p.boostScore) {
         const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
         proj = Math.round(proj * (1 + boostPct) * 10) / 10;
@@ -1081,7 +1149,11 @@ export async function registerRoutes(
     });
     pool = await applyActualAdjustedProjections(pool, slate.sport);
     pool = await applyMarketProjectionBlend(pool, slate.sport);
+    pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime,
+      isUserAdjusted: id => isUserProjectionOverride(overrideMap.get(id)),
+    });
     pool = await applyWinningLineupAdjustment(pool, slate.sport);
+    pool = capProjectionDrift(pool, allPlayers, id => isUserProjectionOverride(overrideMap.get(id)));
 
     const inactive = slate.platform === "draftkings"
       ? (await getInactivePlayerIds(allPlayers, slate.sport)).inactiveIds
@@ -1275,9 +1347,7 @@ export async function registerRoutes(
         if (override?.boostPercent && override.boostPercent > 0) {
           proj = Math.round(proj * (1 + override.boostPercent / 100) * 10) / 10;
         }
-        if (p.isConfirmedStarter) {
-          proj = Math.round(proj * 1.05 * 10) / 10;
-        }
+        if (getsConfirmedStarterBump(p, slate.sport)) proj = Math.round(proj * 1.05 * 10) / 10;
         if (useBoosts && p.boostScore) {
           const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
           proj = Math.round(proj * (1 + boostPct) * 10) / 10;
@@ -1292,12 +1362,17 @@ export async function registerRoutes(
       if (!constraints.nflPortfolio?.classic) {
         pool = await applyActualAdjustedProjections(pool, slate.sport);
         pool = await applyMarketProjectionBlend(pool, slate.sport);
+        pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime,
+          isUserAdjusted: id => constraints.playerProjections?.[id.toString()] !== undefined || isUserProjectionOverride(overrideMap.get(id)),
+        });
         pool = await applyWinningLineupAdjustment(pool, slate.sport);
       }
 
       if (constraints.outperformerMode) {
         pool = await applyOutperformerMode(pool, slate.sport);
       }
+      pool = capProjectionDrift(pool, allPlayers, id =>
+        constraints.playerProjections?.[id.toString()] !== undefined || isUserProjectionOverride(overrideMap.get(id)));
       // Projection/market/scout transforms must not restore points to a
       // confirmed missed-cut marker (the marker is a hard derived status).
       pool = pool.map(p => protectGolfMissedCutMarker(p, slate.draftGroupId));
@@ -2014,9 +2089,7 @@ export async function registerRoutes(
           if (override?.boostPercent && override.boostPercent > 0) {
             pts = Math.round(pts * (1 + override.boostPercent / 100) * 10) / 10;
           }
-          if (p.isConfirmedStarter) {
-            pts = Math.round(pts * 1.05 * 10) / 10;
-          }
+          if (getsConfirmedStarterBump(p, slate.sport)) pts = Math.round(pts * 1.05 * 10) / 10;
           if (useBoosts && p.boostScore) {
             const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
             pts = Math.round(pts * (1 + boostPct) * 10) / 10;
@@ -2031,6 +2104,9 @@ export async function registerRoutes(
         if (!simRegenRestrictions.nflPortfolio?.classic) {
           pool = await applyActualAdjustedProjections(pool, slate.sport);
           pool = await applyMarketProjectionBlend(pool, slate.sport);
+          pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime,
+            isUserAdjusted: id => isUserProjectionOverride(bulkOverrideMap.get(id)),
+          });
           pool = await applyWinningLineupAdjustment(pool, slate.sport);
         }
 
@@ -2042,6 +2118,7 @@ export async function registerRoutes(
         if (regenProfile?.ready) {
           pool = applyHistoricalAdjustments(pool, regenProfile);
         }
+        pool = capProjectionDrift(pool, allPlayers, id => isUserProjectionOverride(bulkOverrideMap.get(id)));
 
         if (useCeilingMode) {
           pool = applyCeilingMode(pool, slate.sport);
@@ -2312,7 +2389,7 @@ export async function registerRoutes(
           const scoutMap = buildScoutMap(slate.sport);
           pool = allPlayers.map(p => {
             let pts = Number(p.projectedPoints);
-            if (p.isConfirmedStarter) pts = Math.round(pts * 1.05 * 10) / 10;
+            if (getsConfirmedStarterBump(p, slate.sport)) pts = Math.round(pts * 1.05 * 10) / 10;
             pts = applyScoutToProjection(pts, p.name, scoutMap, false);
             if (isPlayerOut(p.injuryStatus)) pts = 0;
             else if (p.injuryStatus === "Questionable" || p.injuryStatus === "GTD") pts *= 0.75;
@@ -2330,7 +2407,7 @@ export async function registerRoutes(
           ]);
 
           const dvpAdjusted = dvpContext
-            ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, slate.sport)
+            ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, slate.sport, vegasContext)
             : projOverrides;
 
           sims = runSimulations(pool, slate.sport, numSims, dvpAdjusted, vegasContext ?? undefined);
@@ -2581,7 +2658,7 @@ export async function registerRoutes(
           if (override?.boostPercent && override.boostPercent > 0) {
             pts = Math.round(pts * (1 + override.boostPercent / 100) * 10) / 10;
           }
-          if (p.isConfirmedStarter) pts = Math.round(pts * 1.05 * 10) / 10;
+          if (getsConfirmedStarterBump(p, slate.sport)) pts = Math.round(pts * 1.05 * 10) / 10;
           if (applyBoosts && p.boostScore) {
             const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
             pts = Math.round(pts * (1 + boostPct) * 10) / 10;
@@ -2595,6 +2672,9 @@ export async function registerRoutes(
 
         pool = await applyActualAdjustedProjections(pool, slate.sport);
       pool = await applyMarketProjectionBlend(pool, slate.sport);
+        pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime, usesVegas: true,
+          isUserAdjusted: id => isUserProjectionOverride(simRegenOverrideMap.get(id)),
+        });
         pool = await applyWinningLineupAdjustment(pool, slate.sport);
 
         if (useOutperformerMode) {
@@ -2610,6 +2690,7 @@ export async function registerRoutes(
         if (regenProfile.ready) {
           pool = applyHistoricalAdjustments(pool, regenProfile);
         }
+        pool = capProjectionDrift(pool, allPlayers, id => isUserProjectionOverride(simRegenOverrideMap.get(id)));
 
         if (useCeilingMode) {
           try {
@@ -2664,7 +2745,7 @@ export async function registerRoutes(
         ]);
 
         const dvpAdjusted = dvpContext
-          ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, slate.sport)
+          ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, slate.sport, vegasContext)
           : projOverrides;
 
         const config = getPlatformConfig(slate.sport, platform);
@@ -2733,8 +2814,11 @@ export async function registerRoutes(
             simContestType,
             simRegenRestrictions,
           );
+          // Sim draws are already the distribution we want to optimise — solve them
+          // as-is (no cash ×1.03 / GPP ramp re-inflation). NFL portfolio keeps
+          // its tournament objective.
           return simRegenRestrictions.nflPortfolio?.enabled ? base :
-            exposureSearch(base, lpPool.map(p => p.id), lineupMap.values());
+            exposureSearch({ ...base, deterministicObjective: true }, lpPool.map(p => p.id), lineupMap.values());
         };
 
         const preset = simRegenRestrictions.nflPortfolio?.enabled ? simRegenRestrictions.nflPortfolio : undefined;
@@ -4372,8 +4456,8 @@ export async function registerRoutes(
         return res.status(404).json({ message: `No draftables found for DraftGroup ${draftGroupId}` });
       }
 
-      const existingHistory = await storage.getPlayerHistoryBySport(sportUpper, 10000);
-      const existingForDate = existingHistory.filter(h => h.slateDate === date);
+      // Date-specific lookup: getPlayerHistoryBySport is now windowed to recent slates.
+      const existingForDate = await storage.getPlayerHistoryByDate(sportUpper, date);
 
       if (existingForDate.length > 0) {
         const { analyzeCompletedSlate } = await import("./winning-lineup-agent");
@@ -4877,312 +4961,6 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/prizepicks/analyze", async (req, res) => {
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const sub = await storage.getSubscription(userId);
-      const ppUser = await storage.getUser(userId);
-      const ppIsAdmin = ppUser?.isAdmin === true;
-      if (!ppIsAdmin && (!sub || sub.tier !== "pro")) {
-        return res.status(403).json({ error: "Pro subscription required" });
-      }
-
-      const { picks } = req.body;
-      if (!Array.isArray(picks) || picks.length < 1) {
-        return res.status(400).json({ error: "At least 1 pick is required" });
-      }
-
-      const sports = new Set(picks.map((p: any) => (p.league || p.sport || "NBA").toUpperCase()));
-      let allProjections: any[] = [];
-      let dbPlayers: Player[] = [];
-      let dbProps: any[] = [];
-
-      for (const sport of sports) {
-        let projections = await fetchPrizePicksProjections(sport);
-
-        const allSlates = await storage.getSlates();
-        const sportSlates = allSlates.filter(s => s.sport === sport && s.platform === "draftkings" && s.isActive !== false);
-        for (const slate of sportSlates) {
-          const slatePlayers = await storage.getPlayersBySlate(slate.id);
-          dbPlayers.push(...slatePlayers);
-        }
-
-        if (projections.length === 0) {
-          const seen = new Set<string>();
-          const uniquePlayers = dbPlayers.filter(p => {
-            if (seen.has(p.name)) return false;
-            seen.add(p.name);
-            return true;
-          });
-          projections = generateProjectionsFromPlayers(uniquePlayers, sport);
-        }
-        allProjections.push(...projections);
-
-        const today = getEasternToday();
-        const sportProps = await storage.getPropsByDate(today, sport);
-        dbProps.push(...sportProps);
-      }
-
-      const result = analyzeManualPicks(picks, allProjections, dbPlayers, dbProps);
-      res.json(result);
-    } catch (err) {
-      console.error("[PrizePicks Analyze] Error:", err);
-      res.status(500).json({ error: "Failed to analyze picks" });
-    }
-  });
-
-  // National-team names/codes used to filter the SOCCER feed to World Cup fixtures.
-  const WC_NATIONS = new Set<string>([
-    "argentina","brazil","france","england","spain","germany","portugal","netherlands","holland",
-    "belgium","croatia","italy","uruguay","colombia","mexico","usa","united states","canada","japan",
-    "south korea","korea republic","korea","australia","morocco","senegal","ghana","nigeria","cameroon",
-    "egypt","tunisia","algeria","ivory coast","cote d'ivoire","ecuador","peru","chile","paraguay",
-    "denmark","switzerland","poland","serbia","austria","ukraine","wales","scotland","turkey","turkiye",
-    "iran","saudi arabia","qatar","costa rica","panama","honduras","jamaica","new zealand","norway",
-    "sweden","czechia","czech republic","hungary","greece","russia","south africa","cape verde",
-    "jordan","uzbekistan","new caledonia","curacao","haiti","bolivia","venezuela","slovenia","slovakia",
-    "romania","ireland","northern ireland","iceland","finland","mali","dr congo","angola","zambia",
-    // 3-letter FIFA codes
-    "arg","bra","fra","eng","esp","ger","por","ned","bel","cro","ita","uru","col","mex","can","jpn",
-    "kor","aus","mar","sen","gha","nga","cmr","egy","tun","alg","civ","ecu","per","chi","par","den",
-    "sui","pol","srb","aut","ukr","wal","sco","tur","irn","ksa","qat","crc","pan","hon","jam","nzl",
-    "nor","swe","cze","hun","gre","rsa","cpv","jor","uzb",
-  ]);
-  const isWorldCupProjection = (p: any) => {
-    const team = String(p.team || "").toLowerCase().trim();
-    const info = sanitizeGameInfo(p.gameInfo).toLowerCase();
-    return WC_NATIONS.has(team) || /world cup|fifa|\bwc\b/.test(info);
-  };
-  // Fetch SOCCER projections (live feed → DB fallback) filtered to World Cup fixtures.
-  async function getWorldCupProjections(): Promise<{ projections: any[]; soccerCount: number; dbPlayers: Player[] }> {
-    let projections = await fetchPrizePicksProjections("SOCCER");
-    const allSlates = await storage.getSlates();
-    const soccerSlates = allSlates.filter(s => s.sport === "SOCCER" && s.platform === "draftkings" && s.isActive !== false);
-    let dbPlayers: Player[] = [];
-    for (const slate of soccerSlates) {
-      const slatePlayers = await storage.getPlayersBySlate(slate.id);
-      dbPlayers.push(...slatePlayers);
-    }
-    const seen = new Set<string>();
-    dbPlayers = dbPlayers.filter(p => {
-      if (seen.has(p.name)) return false;
-      seen.add(p.name);
-      return true;
-    });
-    if (projections.length === 0) {
-      projections = generateProjectionsFromPlayers(dbPlayers, "SOCCER");
-    }
-    return { projections: projections.filter(isWorldCupProjection), soccerCount: projections.length, dbPlayers };
-  }
-
-  // World Cup auto-build: builds AI entries from World Cup–filtered SOCCER projections.
-  app.get("/api/prizepicks/build/worldcup", async (req, res) => {
-    if (!WORLD_CUP_ENABLED) return res.status(404).json({ error: "World Cup features are disabled" });
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const sub = await storage.getSubscription(userId);
-      const wcUser = await storage.getUser(userId);
-      if (wcUser?.isAdmin !== true && (!sub || sub.tier !== "pro")) {
-        return res.status(403).json({ error: "Pro subscription required" });
-      }
-      const { projections, dbPlayers } = await getWorldCupProjections();
-      if (projections.length === 0) return res.json({ sport: "WORLDCUP", entries: [] });
-      const wcPlayerNames = new Set(projections.map((p: any) => p.playerName));
-      const wcPlayers = dbPlayers.filter(p => wcPlayerNames.has(p.name));
-      const entries = buildAIEntries(projections, wcPlayers);
-      res.json({ sport: "WORLDCUP", entries });
-    } catch (err) {
-      console.error("[PrizePicks WorldCup Builder] Error:", err);
-      res.status(500).json({ error: "Failed to build entries" });
-    }
-  });
-
-  app.get("/api/prizepicks/build/:sport", async (req, res) => {
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const sub = await storage.getSubscription(userId);
-      const ppUser2 = await storage.getUser(userId);
-      const ppIsAdmin2 = ppUser2?.isAdmin === true;
-      if (!ppIsAdmin2 && (!sub || sub.tier !== "pro")) {
-        return res.status(403).json({ error: "Pro subscription required" });
-      }
-      const sport = req.params.sport.toUpperCase();
-      const supported = getSupportedPPSports();
-      if (!supported.includes(sport)) {
-        return res.status(400).json({ error: `Invalid sport: ${sport}` });
-      }
-      let projections = await fetchPrizePicksProjections(sport);
-
-      const allSlates = await storage.getSlates();
-      const sportSlates = allSlates.filter(s => s.sport === sport && s.platform === "draftkings" && s.isActive !== false);
-      let dbPlayers: Player[] = [];
-      for (const slate of sportSlates) {
-        const slatePlayers = await storage.getPlayersBySlate(slate.id);
-        dbPlayers.push(...slatePlayers);
-      }
-
-      if (projections.length === 0) {
-        const seen = new Set<string>();
-        const uniquePlayers = dbPlayers.filter(p => {
-          if (seen.has(p.name)) return false;
-          seen.add(p.name);
-          return true;
-        });
-        projections = generateProjectionsFromPlayers(uniquePlayers, sport);
-      }
-
-      if (projections.length === 0) {
-        return res.json({ sport, entries: [] });
-      }
-
-      console.log(`[PrizePicks Builder] ${sport}: ${projections.length} projections, ${dbPlayers.length} DK players`);
-
-      const entries = buildAIEntries(projections, dbPlayers);
-      res.json({ sport, entries });
-    } catch (err) {
-      console.error(`[PrizePicks Builder] Error for ${req.params.sport}:`, err);
-      res.status(500).json({ error: "Failed to build entries" });
-    }
-  });
-
-  app.get("/api/prizepicks/vault/entries", async (req, res) => {
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const entries = await storage.getPrizePicksEntries(userId);
-      res.json({ entries });
-    } catch (err) {
-      console.error("[PP Vault] Error fetching entries:", err);
-      res.status(500).json({ error: "Failed to fetch entries" });
-    }
-  });
-
-  app.post("/api/prizepicks/vault/entries", async (req, res) => {
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const sub = await storage.getSubscription(userId);
-      const ppUser3 = await storage.getUser(userId);
-      const ppIsAdmin3 = ppUser3?.isAdmin === true;
-      if (!ppIsAdmin3 && (!sub || sub.tier !== "pro")) {
-        return res.status(403).json({ error: "Pro subscription required" });
-      }
-
-      const count = await storage.getPrizePicksEntryCount(userId);
-      const maxEntries = 50;
-      if (count >= maxEntries) {
-        return res.status(400).json({ error: `Maximum ${maxEntries} saved entries reached. Delete some entries to save new ones.` });
-      }
-
-      const { sport, picks, multiplier, wager, potentialPayout, label, overallConfidence } = req.body;
-      if (!sport || !picks || !Array.isArray(picks) || picks.length < 2) {
-        return res.status(400).json({ error: "Invalid entry data: need sport and at least 2 picks" });
-      }
-
-      const parsed = insertPrizePicksEntrySchema.safeParse({
-        userId,
-        sport,
-        picks,
-        multiplier,
-        wager: wager?.toString() || null,
-        potentialPayout: potentialPayout?.toString() || null,
-        label: label || null,
-        overallConfidence: overallConfidence || null,
-        status: "active",
-      });
-      if (!parsed.success) {
-        return res.status(400).json({ error: "Validation failed", details: parsed.error.flatten() });
-      }
-
-      const entry = await storage.createPrizePicksEntry(parsed.data);
-      res.json(entry);
-    } catch (err) {
-      console.error("[PP Vault] Error saving entry:", err);
-      res.status(500).json({ error: "Failed to save entry" });
-    }
-  });
-
-  app.delete("/api/prizepicks/vault/entries/:id", async (req, res) => {
-    try {
-      if (!isLoggedIn(req)) return res.sendStatus(401);
-      const userId = getSessionUserId(req)!;
-      const id = parseInt(req.params.id);
-      if (isNaN(id)) return res.status(400).json({ error: "Invalid entry ID" });
-      await storage.deletePrizePicksEntry(id, userId);
-      res.json({ success: true });
-    } catch (err) {
-      console.error("[PP Vault] Error deleting entry:", err);
-      res.status(500).json({ error: "Failed to delete entry" });
-    }
-  });
-
-  // World Cup projections: SOCCER feed filtered to national-team (FIFA) fixtures.
-  // Same live→DB fallback as /api/prizepicks/:sport, then filtered to World Cup.
-  // Registered BEFORE /api/prizepicks/:sport so the literal path wins.
-  app.get("/api/prizepicks/worldcup", async (_req, res) => {
-    if (!WORLD_CUP_ENABLED) return res.status(404).json({ error: "World Cup features are disabled" });
-    try {
-      const { projections: worldCup, soccerCount } = await getWorldCupProjections();
-      const movements = getLineMovements("SOCCER");
-      const lineMovements: Record<string, any> = {};
-      for (const [id, m] of movements) {
-        if (worldCup.some(p => p.id === id)) lineMovements[id] = m;
-      }
-      res.json({
-        league: "FIFA World Cup",
-        projections: worldCup,
-        hasWorldCup: worldCup.length > 0,
-        soccerCount,
-        lineMovements,
-      });
-    } catch (err) {
-      console.error("[PrizePicks WorldCup] Error:", err);
-      res.json({ league: "FIFA World Cup", projections: [], hasWorldCup: false, soccerCount: 0, lineMovements: {} });
-    }
-  });
-
-  app.get("/api/prizepicks/:sport", async (req, res) => {
-    try {
-      const sport = req.params.sport.toUpperCase();
-      const supported = getSupportedPPSports();
-      if (!supported.includes(sport)) {
-        return res.status(400).json({ error: `Invalid sport: ${sport}. Valid: ${supported.join(", ")}` });
-      }
-      let projections = await fetchPrizePicksProjections(sport);
-      if (projections.length === 0) {
-        const allSlates = await storage.getSlates();
-        const activeSlates = allSlates.filter(s => s.sport === sport && s.platform === "draftkings" && s.isActive !== false);
-        let dbPlayers: Player[] = [];
-        for (const slate of activeSlates) {
-          const slatePlayers = await storage.getPlayersBySlate(slate.id);
-          dbPlayers.push(...slatePlayers);
-        }
-        const seen = new Set<string>();
-        dbPlayers = dbPlayers.filter(p => {
-          if (seen.has(p.name)) return false;
-          seen.add(p.name);
-          return true;
-        });
-        projections = generateProjectionsFromPlayers(dbPlayers, sport);
-        if (projections.length > 0) {
-          console.log(`[PrizePicks] Generated ${projections.length} projections from ${dbPlayers.length} DB players for ${sport}`);
-        }
-      }
-      const movements = getLineMovements(sport);
-      const lineMovements: Record<string, any> = {};
-      for (const [id, m] of movements) {
-        lineMovements[id] = m;
-      }
-      res.json({ sport, projections, lineMovements });
-    } catch (err) {
-      console.error(`[PrizePicks] Error in route for ${req.params.sport}:`, err);
-      res.json({ sport: req.params.sport.toUpperCase(), projections: [], lineMovements: {} });
-    }
-  });
-
   app.get("/api/news/:sport", async (req, res) => {
     try {
       const sport = req.params.sport.toUpperCase();
@@ -5319,138 +5097,6 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/golf-analysis/:slateId", async (req, res) => {
-    try {
-      const slateId = Number(req.params.slateId);
-      const slate = await storage.getSlate(slateId);
-      if (!slate || slate.sport !== "GOLF") {
-        return res.status(404).json({ message: "Golf slate not found" });
-      }
-
-      const players = await storage.getPlayersBySlate(slateId);
-      if (players.length === 0) {
-        return res.status(400).json({ message: "No players found" });
-      }
-
-      const rand = seededRandom(slateId * 73 + 42);
-      const tournamentParts = sanitizeGameInfo(players[0]?.gameInfo || "Tournament").split(" - ");
-      const tournamentName = tournamentParts[0] || "Tournament";
-      const courseName = tournamentParts[1] || "";
-
-      const weatherConditions = [
-        { condition: "Sunny", temp: "72°F", wind: "8 mph SW", humidity: "45%", icon: "sun" },
-        { condition: "Partly Cloudy", temp: "68°F", wind: "12 mph NW", humidity: "55%", icon: "cloud-sun" },
-        { condition: "Overcast", temp: "65°F", wind: "15 mph N", humidity: "62%", icon: "cloud" },
-        { condition: "Windy", temp: "70°F", wind: "22 mph SE", humidity: "40%", icon: "wind" },
-        { condition: "Light Rain", temp: "63°F", wind: "10 mph E", humidity: "78%", icon: "cloud-rain" },
-      ];
-      const weatherIdx = Math.floor(rand() * weatherConditions.length);
-      const weather = weatherConditions[weatherIdx];
-
-      const rounds = [
-        { round: "Round 1", day: "Thursday", time: "7:00 AM - 2:30 PM", conditions: weather.condition },
-        { round: "Round 2", day: "Friday", time: "7:00 AM - 2:30 PM", conditions: weatherConditions[Math.floor(rand() * weatherConditions.length)].condition },
-        { round: "Round 3", day: "Saturday", time: "8:00 AM - 3:00 PM", conditions: weatherConditions[Math.floor(rand() * weatherConditions.length)].condition },
-        { round: "Round 4", day: "Sunday", time: "9:00 AM - 4:00 PM", conditions: weatherConditions[Math.floor(rand() * weatherConditions.length)].condition },
-      ];
-
-      const courseTraits = [
-        "Bermuda greens", "Bentgrass fairways", "Par 72", "7,500 yards",
-        "Elevation changes", "Water hazards on 6 holes", "Narrow fairways",
-        "Fast greens (12+ Stimpmeter)", "Dog-leg holes", "Strategic bunkering",
-      ];
-      const selectedTraits: string[] = [];
-      const traitsCopy = [...courseTraits];
-      for (let i = 0; i < 5; i++) {
-        const idx = Math.floor(rand() * traitsCopy.length);
-        selectedTraits.push(traitsCopy.splice(idx, 1)[0]);
-      }
-
-      const keyStats = [
-        "Strokes Gained: Approach", "Strokes Gained: Off-the-Tee",
-        "Strokes Gained: Putting", "Driving Accuracy", "Greens in Regulation",
-        "Scrambling %", "Birdie Average", "Par 5 Scoring",
-      ];
-      const topStats: string[] = [];
-      const statsCopy = [...keyStats];
-      for (let i = 0; i < 3; i++) {
-        const idx = Math.floor(rand() * statsCopy.length);
-        topStats.push(statsCopy.splice(idx, 1)[0]);
-      }
-
-      const sorted = [...players].sort((a, b) => Number(b.projectedPoints) - Number(a.projectedPoints));
-
-      const playerAnalysis = sorted.map((p, idx) => {
-        const r = rand;
-        const courseFit = Math.min(99, Math.max(45, Math.round(85 - idx * 1.2 + (r() * 20 - 10))));
-        const historicalRank = Math.min(players.length, Math.max(1, Math.round(idx + 1 + (r() * 8 - 4))));
-        const recentForm = Math.min(99, Math.max(40, Math.round(80 - idx * 1.0 + (r() * 24 - 12))));
-        const weatherAdj = Math.round((r() * 4 - 2) * 10) / 10;
-
-        const ownershipProj = Math.max(1, Math.round(
-          idx < 3 ? 25 - idx * 5 + (r() * 8 - 4) :
-          idx < 10 ? 14 - idx * 0.8 + (r() * 6 - 3) :
-          Math.max(1, 8 - idx * 0.3 + (r() * 4 - 2))
-        ));
-
-        const algoScore = Math.round(
-          (Number(p.projectedPoints) * 0.35) +
-          (courseFit * 0.25) +
-          (recentForm * 0.20) +
-          ((100 - ownershipProj) * 0.10) +
-          (weatherAdj * 2) +
-          (r() * 5 - 2.5)
-        );
-
-        const sgApproach = Math.round((r() * 3 - 0.5) * 100) / 100;
-        const sgPutting = Math.round((r() * 2.5 - 0.3) * 100) / 100;
-        const sgOffTee = Math.round((r() * 2.8 - 0.4) * 100) / 100;
-
-        return {
-          playerId: p.id,
-          name: p.name,
-          team: p.team,
-          salary: p.salary,
-          projectedPoints: Number(p.projectedPoints),
-          courseFitScore: courseFit,
-          historicalRank,
-          recentFormScore: recentForm,
-          weatherAdjustment: weatherAdj,
-          ownershipProjection: ownershipProj,
-          algoScore,
-          sgApproach,
-          sgPutting,
-          sgOffTee,
-        };
-      });
-
-      playerAnalysis.sort((a, b) => b.algoScore - a.algoScore);
-
-      const topAlgoPicks = playerAnalysis.slice(0, 6);
-      const valuePlays = [...playerAnalysis]
-        .sort((a, b) => (b.algoScore / (b.salary / 1000)) - (a.algoScore / (a.salary / 1000)))
-        .slice(0, 5);
-      const contrarian = [...playerAnalysis]
-        .filter(p => p.ownershipProjection <= 8 && p.courseFitScore >= 65)
-        .sort((a, b) => b.algoScore - a.algoScore)
-        .slice(0, 4);
-
-      res.json({
-        tournament: { name: tournamentName, course: courseName, fieldSize: players.length },
-        weather,
-        rounds,
-        courseProfile: { traits: selectedTraits, keyStats: topStats },
-        topAlgoPicks,
-        valuePlays,
-        contrarianPicks: contrarian,
-        playerAnalysis,
-      });
-    } catch (err) {
-      console.error("Golf analysis error:", err);
-      res.status(500).json({ error: "Failed to generate golf analysis" });
-    }
-  });
-
   app.post("/api/optimize/pro", async (req, res) => {
     let proSolveDeadline = Date.now() + 26_000;
     try {
@@ -5544,9 +5190,7 @@ export async function registerRoutes(
           boostedPoints = Math.round(boostedPoints * (1 + override.boostPercent / 100) * 10) / 10;
         }
 
-        if (p.isConfirmedStarter) {
-          boostedPoints = Math.round(boostedPoints * 1.05 * 10) / 10;
-        }
+        if (getsConfirmedStarterBump(p, slate.sport)) boostedPoints = Math.round(boostedPoints * 1.05 * 10) / 10;
 
         if (constraints.useBoosts && p.boostScore) {
           const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
@@ -5568,6 +5212,9 @@ export async function registerRoutes(
       if (!constraints.nflPortfolio?.classic) {
         pool = await applyActualAdjustedProjections(pool, slate.sport);
         pool = await applyMarketProjectionBlend(pool, slate.sport);
+        pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime,
+          isUserAdjusted: id => constraints.playerProjections?.[id.toString()] !== undefined || isUserProjectionOverride(proOverrideMap.get(id)),
+        });
         pool = await applyWinningLineupAdjustment(pool, slate.sport);
       }
 
@@ -5582,6 +5229,8 @@ export async function registerRoutes(
         pool = applyHistoricalAdjustments(pool, historicalProfile);
         console.log(`[ProOptimizer] Applied historical adjustments from ${historicalProfile.slatesAnalyzed} analyzed slates for ${slate.sport}`);
       }
+      pool = capProjectionDrift(pool, allPlayers, id =>
+        constraints.playerProjections?.[id.toString()] !== undefined || isUserProjectionOverride(proOverrideMap.get(id)));
 
       if (constraints.projectionMode === "ceiling") {
         pool = applyCeilingMode(pool, slate.sport);
@@ -6054,9 +5703,7 @@ export async function registerRoutes(
         if (override?.boostPercent && override.boostPercent > 0) {
           boostedPoints = Math.round(boostedPoints * (1 + override.boostPercent / 100) * 10) / 10;
         }
-        if (p.isConfirmedStarter) {
-          boostedPoints = Math.round(boostedPoints * 1.05 * 10) / 10;
-        }
+        if (getsConfirmedStarterBump(p, slate.sport)) boostedPoints = Math.round(boostedPoints * 1.05 * 10) / 10;
         if (applyBoosts && p.boostScore) {
           const boostPct = Math.max(-0.08, Math.min(0.08, Number(p.boostScore) * 0.008));
           boostedPoints = Math.round(boostedPoints * (1 + boostPct) * 10) / 10;
@@ -6077,6 +5724,9 @@ export async function registerRoutes(
       if (!input.nflPortfolio?.classic) {
         pool = await applyActualAdjustedProjections(pool, slate.sport);
         pool = await applyMarketProjectionBlend(pool, slate.sport);
+        pool = await applyProjectionSignals(pool, slate.sport, { slateStart: slate.startTime, usesVegas: true,
+          isUserAdjusted: id => input.playerProjections?.[id] != null || isUserProjectionOverride(simUserOverrideMap.get(id)),
+        });
         pool = await applyWinningLineupAdjustment(pool, slate.sport);
       }
 
@@ -6094,6 +5744,8 @@ export async function registerRoutes(
       if (simProfile?.ready) {
         pool = applyHistoricalAdjustments(pool, simProfile);
       }
+      pool = capProjectionDrift(pool, allPlayers, id =>
+        input.playerProjections?.[id] != null || isUserProjectionOverride(simUserOverrideMap.get(id)));
 
       if (useCeilingMode) {
         try {
@@ -6271,7 +5923,7 @@ export async function registerRoutes(
       }
 
       const dvpAdjustedOverrides = dvpContext
-        ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, sport)
+        ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, sport, vegasContext)
         : projOverrides;
 
       const vegasApplied = vegasContext !== null;
@@ -6288,7 +5940,9 @@ export async function registerRoutes(
       }>();
 
       const simConstraintsBase = {
-        ...(input.nflPortfolio?.enabled ? input : {}),
+        // Non-portfolio sim solves use sim draws as-is: without this, the missing
+        // contestType defaulted to "cash" and re-inflated draws by ×1.03.
+        ...(input.nflPortfolio?.enabled ? input : { deterministicObjective: true }),
         projectedPointsFloor: input.nflPortfolio?.enabled ? input.projectedPointsFloor : undefined,
         slateId: input.slateId,
         lockedPlayerIds: input.lockedPlayerIds,
@@ -7201,157 +6855,12 @@ export async function registerRoutes(
   return httpServer;
 }
 
-const PROP_TYPES_BY_SPORT: Record<string, { type: string; baseMultiplier: number; unit: string }[]> = {
-  NBA: [
-    { type: "Points", baseMultiplier: 0.45, unit: "pts" },
-    { type: "Rebounds", baseMultiplier: 0.18, unit: "reb" },
-    { type: "Assists", baseMultiplier: 0.22, unit: "ast" },
-    { type: "Pts+Reb+Ast", baseMultiplier: 0.85, unit: "PRA" },
-    { type: "3-Pointers", baseMultiplier: 0.08, unit: "3PM" },
-  ],
-  NHL: [
-    { type: "Points", baseMultiplier: 0.55, unit: "pts" },
-    { type: "Shots on Goal", baseMultiplier: 0.75, unit: "SOG" },
-    { type: "Saves", baseMultiplier: 2.5, unit: "saves" },
-    { type: "Goals", baseMultiplier: 0.2, unit: "goals" },
-  ],
-  MLB: [
-    { type: "Strikeouts", baseMultiplier: 0.65, unit: "K" },
-    { type: "Hits+Runs+RBI", baseMultiplier: 0.55, unit: "H+R+RBI" },
-    { type: "Total Bases", baseMultiplier: 0.45, unit: "TB" },
-    { type: "Hits", baseMultiplier: 0.3, unit: "hits" },
-  ],
-  NFL: [
-    { type: "Pass Yards", baseMultiplier: 5.0, unit: "yds" },
-    { type: "Rush Yards", baseMultiplier: 1.5, unit: "yds" },
-    { type: "Receptions", baseMultiplier: 0.3, unit: "rec" },
-    { type: "Pass TDs", baseMultiplier: 0.12, unit: "TDs" },
-    { type: "Rec Yards", baseMultiplier: 1.2, unit: "yds" },
-  ],
-  GOLF: [
-    { type: "Birdies", baseMultiplier: 0.25, unit: "birdies" },
-    { type: "Bogey-Free Rounds", baseMultiplier: 0.08, unit: "rounds" },
-    { type: "Top 10 Finish", baseMultiplier: 0.12, unit: "T10" },
-    { type: "Eagles", baseMultiplier: 0.04, unit: "eagles" },
-    { type: "Under Par Holes", baseMultiplier: 0.35, unit: "holes" },
-  ],
-  SOCCER: [
-    { type: "Shots", baseMultiplier: 0.6, unit: "shots" },
-    { type: "Shots on Target", baseMultiplier: 0.3, unit: "SOT" },
-    { type: "Tackles", baseMultiplier: 0.45, unit: "tackles" },
-    { type: "Passes", baseMultiplier: 3.5, unit: "passes" },
-    { type: "Goals+Assists", baseMultiplier: 0.15, unit: "G+A" },
-  ],
-};
-
-function seededRandom(seed: number): () => number {
-  let s = seed;
-  return () => {
-    s = (s * 16807 + 0) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-}
-
-async function generateFallbackPropsFromDK(sports: string[], date: string): Promise<InsertProp[]> {
-  const props: InsertProp[] = [];
-  const allSlates = await storage.getSlates();
-  const dateSeed = date.split("-").join("");
-  const rng = seededRandom(parseInt(dateSeed, 10));
-
-  for (const sport of sports) {
-    if (sport === "GOLF") continue;
-    const propTypes = PROP_TYPES_BY_SPORT[sport];
-    if (!propTypes || propTypes.length === 0) continue;
-
-    const slate = allSlates.find(s => s.sport === sport && s.isMain)
-      || allSlates.filter(s => s.sport === sport).sort((a, b) => b.id - a.id)[0];
-    if (!slate) continue;
-
-    const players = await storage.getPlayersBySlate(slate.id);
-    if (players.length === 0) continue;
-
-    const eligible = players
-      .filter(p => {
-        const proj = parseFloat(p.projectedPoints || p.fppg || "0");
-        return proj > 0 && !isPlayerOut(p.injuryStatus);
-      })
-      .sort((a, b) => parseFloat(b.projectedPoints || b.fppg || "0") - parseFloat(a.projectedPoints || a.fppg || "0"));
-
-    const topPlayers = eligible.slice(0, Math.min(30, eligible.length));
-    if (topPlayers.length === 0) continue;
-
-    const PICKS_PER_SPORT = 5;
-    const usedPlayers = new Set<string>();
-
-    for (let i = 0; i < PICKS_PER_SPORT && i < topPlayers.length; i++) {
-      let playerIdx = Math.floor(rng() * topPlayers.length);
-      let attempts = 0;
-      while (usedPlayers.has(topPlayers[playerIdx].name) && attempts < topPlayers.length) {
-        playerIdx = (playerIdx + 1) % topPlayers.length;
-        attempts++;
-      }
-      if (usedPlayers.has(topPlayers[playerIdx].name)) continue;
-
-      const player = topPlayers[playerIdx];
-      usedPlayers.add(player.name);
-
-      const pos = (player.position || "").toUpperCase();
-      let validPropTypes = propTypes;
-      if (sport === "NHL") {
-        const isGoalie = pos.includes("G") && !pos.includes("C") && !pos.includes("W") && !pos.includes("D");
-        validPropTypes = isGoalie
-          ? propTypes.filter(pt => pt.type === "Saves")
-          : propTypes.filter(pt => pt.type !== "Saves");
-        if (validPropTypes.length === 0) validPropTypes = propTypes;
-      } else if (sport === "MLB") {
-        const isPitcher = pos.includes("P") || pos.includes("SP") || pos.includes("RP");
-        validPropTypes = isPitcher
-          ? propTypes.filter(pt => pt.type === "Strikeouts")
-          : propTypes.filter(pt => pt.type !== "Strikeouts");
-        if (validPropTypes.length === 0) validPropTypes = propTypes;
-      }
-
-      const propType = validPropTypes[Math.floor(rng() * validPropTypes.length)];
-      const proj = parseFloat(player.projectedPoints || player.fppg || "0");
-      const rawLine = proj * propType.baseMultiplier;
-      const variance = 0.85 + rng() * 0.3;
-      const line = Math.round(rawLine * variance * 2) / 2;
-
-      if (line <= 0) continue;
-
-      const edgeRoll = rng();
-      const pick = edgeRoll > 0.5 ? "Over" : "Under";
-      const confidence = Math.round(60 + rng() * 30);
-
-      let opponentFromGameInfo: string | null = null;
-      if (player.gameInfo) {
-        const gi = sanitizeGameInfo(player.gameInfo).replace(/\s*@\s*\d.*/, "").replace(/\s*\d+:\d+.*/, "");
-        const parts = gi.split(/\s+(?:vs|@)\s+/).map(t => t.trim()).filter(Boolean);
-        opponentFromGameInfo = parts.find(t => t !== player.team) || null;
-      }
-
-      props.push({
-        sport,
-        playerName: player.name,
-        team: player.team,
-        opponent: player.opponent || opponentFromGameInfo || "OPP",
-        propType: propType.type,
-        line: line.toString(),
-        pick,
-        confidence: confidence.toString(),
-        gameInfo: player.gameInfo || `${player.team} game`,
-        isLocked: false,
-        createdDate: date,
-      });
-    }
-  }
-
-  return props;
-}
-
+// Prop Bets come only from real DraftKings Sportsbook lines via The Odds API.
+// When there is no ODDS_API_KEY or no lines are posted, nothing is written and
+// the Prop Bets page shows an empty state. No synthetic lines are generated.
+//
 // The scheduler calls generateDailyProps every hour. Hitting The Odds API that often burns the credit quota,
-// and once it is empty the page used to go blank. Refresh from the API at most every 6 hours and keep
-// existing props whenever a refresh produces nothing.
+// so refresh from the API at most every 6 hours and keep existing props whenever a refresh produces nothing.
 let lastPropsApiFetchAt = 0;
 const PROPS_API_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -7359,76 +6868,77 @@ export async function generateDailyProps(date: string) {
   const existingProps = await storage.getPropsByDate(date);
   if (existingProps.length > 0 && Date.now() - lastPropsApiFetchAt < PROPS_API_MIN_INTERVAL_MS) return;
 
-  const allProps: InsertProp[] = [];
   const apiKey = process.env.ODDS_API_KEY;
+  if (!apiKey) {
+    console.log("[Props] No ODDS_API_KEY set; skipping prop refresh (no sportsbook lines available)");
+    await storage.clearPropsByDate(date);
+    return;
+  }
 
-  if (apiKey) {
-    lastPropsApiFetchAt = Date.now();
-    console.log("[Props] Fetching real prop data from The Odds API...");
-    const sportsFetched: string[] = [];
+  lastPropsApiFetchAt = Date.now();
+  console.log("[Props] Fetching DraftKings Sportsbook player props from The Odds API...");
+  const allProps: InsertProp[] = [];
 
-    const allPlayers = await storage.getAllPlayers();
-    const playerTeamMap = new Map<string, string>();
-    for (const p of allPlayers) {
-      playerTeamMap.set(p.name.toLowerCase(), p.team);
-    }
-
-    for (const sport of ACTIVE_SPORTS) {
-      if (sport === "GOLF") continue;
-      try {
-        const maxEvents = sport === "SOCCER" ? 12 : 3;
-        const apiProps = await fetchAllPropsForSport(sport, maxEvents, playerTeamMap);
-        if (apiProps.length > 0) {
-          sportsFetched.push(sport);
-          for (const p of apiProps) {
-            let gameInfoWithTime = p.gameInfo;
-            if (p.commenceTime) {
-              const d = new Date(p.commenceTime);
-              const dateStr = d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
-              const timeStr = dateStr + ", " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
-              gameInfoWithTime = `${p.gameInfo} · ${timeStr}`;
-            }
-            allProps.push({
-              sport: p.sport,
-              playerName: p.playerName,
-              team: p.team,
-              opponent: p.opponent,
-              propType: p.propType,
-              line: p.line,
-              pick: p.pick,
-              confidence: p.confidence,
-              gameInfo: gameInfoWithTime,
-              isLocked: false,
-              createdDate: date,
-            });
-          }
-          console.log(`[Props] Got ${apiProps.length} real props for ${sport}`);
-        } else {
-          console.log(`[Props] No API props for ${sport}, will use fallback`);
-        }
-      } catch (err) {
-        console.error(`[Props] Error fetching ${sport} from Odds API:`, err);
-      }
-    }
-
-    const sportsWithoutData = ACTIVE_SPORTS.filter(s => !sportsFetched.includes(s));
-    if (sportsWithoutData.length > 0) {
-      console.log(`[Props] No API data for: ${sportsWithoutData.join(", ")} — generating from DK projections`);
-      const fallbackProps = await generateFallbackPropsFromDK(sportsWithoutData, date);
-      allProps.push(...fallbackProps);
-      if (fallbackProps.length > 0) {
-        console.log(`[Props] Generated ${fallbackProps.length} fallback props from DK data`);
-      }
-    }
-  } else {
-    console.log("[Props] No ODDS_API_KEY found, generating from DK projections");
-    const fallbackSports = ACTIVE_SPORTS.filter(s => s !== "GOLF");
-    const fallbackProps = await generateFallbackPropsFromDK(fallbackSports, date);
-    allProps.push(...fallbackProps);
-    if (fallbackProps.length > 0) {
-      console.log(`[Props] Generated ${fallbackProps.length} fallback props from DK data`);
+  // Per-sport name -> DK team map, used to tag each player with his real team.
+  const allSlates = await storage.getSlates();
+  const teamMapsBySport = new Map<string, Map<string, string>>();
+  for (const slate of allSlates) {
+    if (slate.platform !== "draftkings" || slate.isActive === false || !slate.sport) continue;
+    const sport = slate.sport.toUpperCase();
+    if (!teamMapsBySport.has(sport)) teamMapsBySport.set(sport, new Map());
+    const map = teamMapsBySport.get(sport)!;
+    const slatePlayers = await storage.getPlayersBySlate(slate.id);
+    for (const p of slatePlayers) {
+      if (p.team) map.set(normalizePropPlayerName(p.name), p.team);
     }
   }
+
+  for (const sport of ACTIVE_SPORTS) {
+    if (!PROPS_SUPPORTED_SPORTS.includes(sport)) continue;
+    try {
+      const maxEvents = sport === "SOCCER" ? 12 : 3;
+      const apiProps = await fetchAllPropsForSport(sport, maxEvents, teamMapsBySport.get(sport));
+      if (apiProps.length === 0) {
+        console.log(`[Props] No sportsbook lines posted for ${sport}`);
+        continue;
+      }
+      for (const p of apiProps) {
+        let gameInfoWithTime = p.gameInfo;
+        if (p.commenceTime) {
+          const d = new Date(p.commenceTime);
+          const dateStr = d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/New_York" });
+          const timeStr = dateStr + ", " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }) + " ET";
+          gameInfoWithTime = `${p.gameInfo} · ${timeStr}`;
+        }
+        allProps.push({
+          sport: p.sport,
+          playerName: p.playerName,
+          team: p.team,
+          opponent: p.opponent || null,
+          propType: p.propType,
+          line: p.line,
+          pick: p.pick,
+          // No-vig market probability (%) of the leaning side; not a model prediction.
+          confidence: p.confidence,
+          gameInfo: gameInfoWithTime,
+          isLocked: false,
+          createdDate: date,
+        });
+      }
+      console.log(`[Props] Got ${apiProps.length} sportsbook props for ${sport}`);
+    } catch (err) {
+      console.error(`[Props] Error fetching ${sport} from Odds API:`, err);
+    }
+  }
+
+  // Only replace today's rows once we have something real; a transient API
+  // failure shouldn't wipe lines that were already fetched.
+  if (allProps.length === 0) {
+    console.log("[Props] No sportsbook props returned; keeping existing rows");
+    return;
+  }
+
+  await storage.clearPropsByDate(date);
 
   allProps.sort((a, b) => Number(b.confidence) - Number(a.confidence));
 
@@ -7437,13 +6947,8 @@ export async function generateDailyProps(date: string) {
     allProps[i].isLocked = i >= FREE_PICKS;
   }
 
-  if (allProps.length > 0) {
-    await storage.clearPropsByDate(date); // only replace once we have new data
-    await storage.bulkCreateProps(allProps);
-    console.log(`[Props] Saved ${allProps.length} props for ${date}`);
-  } else if (existingProps.length > 0) {
-    console.warn(`[Props] Refresh produced no props for ${date}; keeping ${existingProps.length} existing props`);
-  }
+  await storage.bulkCreateProps(allProps);
+  console.log(`[Props] Saved ${allProps.length} props for ${date}`);
 }
 
 function buildPositionVariables(position: string, sport: string): Record<string, number> {
@@ -7758,7 +7263,9 @@ export function solveLineup(
   };
 
   if (constraints.projectedPointsFloor && constraints.projectedPointsFloor > 0) {
-    model.constraints.projectedPoints = { min: constraints.projectedPointsFloor };
+    // The floor is a user-facing number in raw projected points, so constrain the
+    // un-inflated `rawProjectedPoints` coefficient, not the cash/GPP-adjusted objective.
+    model.constraints.rawProjectedPoints = { min: constraints.projectedPointsFloor };
   }
 
   for (const [key, constraint] of Object.entries(config.positionConstraints)) {
@@ -7784,18 +7291,24 @@ export function solveLineup(
     const rawProjectedPoints = Number(p.projectedPoints);
     let projectedPoints = rawProjectedPoints;
     if (!constraints.deterministicObjective && contestType === "cash") {
-      const fppg = Number((p as any).fppg) || projectedPoints;
-      if (fppg > 0 && projectedPoints >= fppg) {
+      // Only reward projections at/above a REAL season average. A missing/zero
+      // fppg (e.g. salary-derived fallback players) must not fall back to the
+      // projection itself, which made the check trivially true.
+      const fppg = Number((p as any).fppg);
+      if (Number.isFinite(fppg) && fppg > 0 && projectedPoints >= fppg) {
         projectedPoints = projectedPoints * 1.03;
       }
-    } else if (!constraints.deterministicObjective && contestType === "gpp") {
-      if (projectedPoints >= 30) projectedPoints = projectedPoints * 1.12;
-      else if (projectedPoints >= 20) projectedPoints = projectedPoints * 1.06;
-      else if (projectedPoints > 0) projectedPoints = projectedPoints * 1.02;
+    } else if (!constraints.deterministicObjective && contestType === "gpp" && projectedPoints > 0) {
+      // Continuous GPP ramp (replaces 1.02/1.06/1.12 step tiers, which made a
+      // 19.9 vs 20.0 projection jump ~4% in objective value):
+      //   10 pts -> 1.02, 20 -> 1.07, 30+ -> 1.12.
+      const ramp = Math.max(0, Math.min(1, (projectedPoints - 10) / 20));
+      projectedPoints = projectedPoints * (1.02 + 0.10 * ramp);
     }
     
     const variable: any = {
       projectedPoints,
+      rawProjectedPoints,
       ...(isNflClassicGpp
         ? { tournamentScore: nflTournamentScore(p, ownershipByPlayerId?.get(p.id)) }
         : {}),

@@ -17,6 +17,9 @@ export function dkProjectionBaseline(
     const estimate = Math.min(Math.max(0, salary) / 500, caps[position] ?? 6);
     return { fppg: "0.0", projectedPoints: estimate.toFixed(1) };
   }
+  // Salary-derived prior. fppg stays "0.0" (no scoring evidence, same convention
+  // as the NFL branch) so the salary guess is never mistaken for a season
+  // average — e.g. solveLineup's cash bump requires projection >= a real fppg > 0.
   const estimate = (salary / 250).toFixed(1);
-  return { fppg: estimate, projectedPoints: estimate };
+  return { fppg: "0.0", projectedPoints: estimate };
 }

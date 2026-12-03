@@ -17,7 +17,7 @@ function getTodayLineupCutoff(): Date {
   return new Date(cutoff.getTime() + offsetMs);
 }
 import {
-  slates, players, lineups, subscriptions, props, alerts, prizePicksEntries, playerHistory, winningLineups, playerOverrides,
+  slates, players, lineups, subscriptions, props, alerts, playerHistory, winningLineups, playerOverrides,
   lineupScores, alertDeliveries, notificationPreferences, performanceSnapshots, favoriteStacks,
   type Slate, type InsertSlate,
   type Player, type InsertPlayer,
@@ -25,7 +25,6 @@ import {
   type Subscription, type InsertSubscription,
   type Prop, type InsertProp,
   type Alert, type InsertAlert,
-  type PrizePicksEntry, type InsertPrizePicksEntry,
   type PlayerHistory, type InsertPlayerHistory,
   type WinningLineup, type InsertWinningLineup,
   type PlayerOverride, type InsertPlayerOverride,
@@ -96,15 +95,9 @@ export interface IStorage extends IAuthStorage {
   markAlertRead(id: number, userId: string): Promise<void>;
   markAllAlertsRead(userId: string): Promise<void>;
 
-  getPrizePicksEntries(userId: string): Promise<PrizePicksEntry[]>;
-  createPrizePicksEntry(entry: InsertPrizePicksEntry): Promise<PrizePicksEntry>;
-  deletePrizePicksEntry(id: number, userId: string): Promise<void>;
-  getPrizePicksEntryCount(userId: string): Promise<number>;
-  deleteAllPrizePicksEntries(): Promise<number>;
-
   bulkInsertPlayerHistory(records: InsertPlayerHistory[]): Promise<void>;
   getPlayerHistoryByName(playerName: string, sport: string, limit?: number): Promise<PlayerHistory[]>;
-  getPlayerHistoryBySport(sport: string, limit?: number): Promise<PlayerHistory[]>;
+  getPlayerHistoryBySport(sport: string, limit?: number, windowDays?: number): Promise<PlayerHistory[]>;
   getPlayerHistoryByDate(sport: string, slateDate: string): Promise<PlayerHistory[]>;
   getRecentPlayerHistory(playerNames: string[]): Promise<PlayerHistory[]>;
   cleanOldPlayerHistory(daysToKeep: number): Promise<number>;
@@ -756,35 +749,6 @@ export class DatabaseStorage implements IStorage {
       .where(eq(alerts.userId, userId));
   }
 
-  async getPrizePicksEntries(userId: string): Promise<PrizePicksEntry[]> {
-    return await db.select().from(prizePicksEntries)
-      .where(eq(prizePicksEntries.userId, userId))
-      .orderBy(desc(prizePicksEntries.createdAt));
-  }
-
-  async createPrizePicksEntry(entry: InsertPrizePicksEntry): Promise<PrizePicksEntry> {
-    const [created] = await db.insert(prizePicksEntries).values(entry).returning();
-    return created;
-  }
-
-  async deletePrizePicksEntry(id: number, userId: string): Promise<void> {
-    await db.delete(prizePicksEntries)
-      .where(and(eq(prizePicksEntries.id, id), eq(prizePicksEntries.userId, userId)));
-  }
-
-  async getPrizePicksEntryCount(userId: string): Promise<number> {
-    const rows = await db.select().from(prizePicksEntries)
-      .where(eq(prizePicksEntries.userId, userId));
-    return rows.length;
-  }
-
-  async deleteAllPrizePicksEntries(): Promise<number> {
-    const all = await db.select({ id: prizePicksEntries.id }).from(prizePicksEntries);
-    if (all.length === 0) return 0;
-    await db.delete(prizePicksEntries);
-    return all.length;
-  }
-
   async bulkInsertPlayerHistory(records: InsertPlayerHistory[]): Promise<void> {
     if (records.length === 0) return;
     const batchSize = 500;
@@ -828,20 +792,44 @@ export class DatabaseStorage implements IStorage {
     return (rows.rows || rows) as unknown as PlayerHistory[];
   }
 
-  async getPlayerHistoryBySport(sport: string, limit = 500): Promise<PlayerHistory[]> {
+  async getPlayerHistoryBySport(sport: string, limit = 500, windowDays = 60): Promise<PlayerHistory[]> {
+    // Previously this ordered by player_name and applied LIMIT, so once the table
+    // grew past `limit` rows the late-alphabet players silently got no history.
+    // Now: restrict to a recent date window, dedupe per (player, slate_date) in a
+    // subquery, then keep the MOST RECENT `limit` rows across all players.
+    // Early in a season (or after a long break) the window can be empty; fall
+    // back to the newest rows regardless of age so history isn't lost entirely.
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - Math.max(1, windowDays));
+    let cutoffStr = cutoff.toISOString().split("T")[0];
+    const windowed = await db.execute(sql`
+      SELECT 1 FROM player_history WHERE sport = ${sport} AND slate_date >= ${cutoffStr} LIMIT 1
+    `);
+    if (((windowed.rows || windowed) as unknown as unknown[]).length === 0) cutoffStr = "1970-01-01";
     const rows = await db.execute(sql`
-      SELECT DISTINCT ON (player_name, slate_date)
-        id, player_name AS "playerName", team, sport, position, salary,
-        projected_points AS "projectedPoints", actual_points AS "actualPoints",
-        slate_date AS "slateDate", slate_id AS "slateId",
-        draftkings_player_id AS "draftKingsPlayerId", ownership,
-        created_at AS "createdAt"
-      FROM player_history
-      WHERE sport = ${sport}
-      ORDER BY player_name, slate_date DESC, id DESC
+      SELECT * FROM (
+        SELECT DISTINCT ON (player_name, slate_date)
+          id, player_name AS "playerName", team, sport, position, salary,
+          projected_points AS "projectedPoints", actual_points AS "actualPoints",
+          slate_date AS "slateDate", slate_id AS "slateId",
+          draftkings_player_id AS "draftKingsPlayerId", ownership,
+          created_at AS "createdAt"
+        FROM player_history
+        WHERE sport = ${sport} AND slate_date >= ${cutoffStr}
+        ORDER BY player_name, slate_date DESC, id DESC
+      ) recent
+      ORDER BY "slateDate" DESC, id DESC
       LIMIT ${limit}
     `);
-    return (rows.rows || rows) as unknown as PlayerHistory[];
+    const result = (rows.rows || rows) as unknown as PlayerHistory[];
+    // Preserve the historical contract callers rely on: grouped by player_name,
+    // newest slate first within each player.
+    result.sort((a, b) => {
+      if (a.playerName !== b.playerName) return a.playerName < b.playerName ? -1 : 1;
+      const d = String(b.slateDate ?? "").localeCompare(String(a.slateDate ?? ""));
+      return d !== 0 ? d : (b.id ?? 0) - (a.id ?? 0);
+    });
+    return result;
   }
 
   async getPlayerHistoryByDate(sport: string, slateDate: string): Promise<PlayerHistory[]> {

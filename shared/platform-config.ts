@@ -26,11 +26,14 @@ export const WORLD_CUP_ENABLED = false;
 export const ADMIN_ONLY_FEATURES = {
   edgeFinder: true,
 } as const;
+
+/** Sports with DraftKings Sportsbook player-prop markets in our Odds API feed. */
+export const PROPS_SUPPORTED_SPORTS: Sport[] = ["NBA", "NFL", "NHL", "MLB"];
+/** Live sports shown on the Prop Bets page (ACTIVE_SPORTS that have a props feed). */
+export const PROPS_ACTIVE_SPORTS: Sport[] = ACTIVE_SPORTS.filter((s) => PROPS_SUPPORTED_SPORTS.includes(s));
 /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
 export const FEATURE_VISIBILITY = {
   draftHub: false,
-  // PrizePicks Builder and Board: hidden from users (admins still see it) until live PrizePicks data is confirmed working.
-  prizePicks: false,
 } as const;
 /**
  * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)

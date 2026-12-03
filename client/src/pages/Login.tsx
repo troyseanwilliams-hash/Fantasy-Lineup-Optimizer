@@ -9,7 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { usePageMeta } from "@/hooks/use-page-meta";
 import {
   Eye, EyeOff, Loader2, UserPlus, LogIn, Phone,
-  Zap, TrendingUp, Trophy, Target, Bell, BarChart3, Sparkles, ShieldCheck,
+  Zap, TrendingUp, Trophy, Bell, BarChart3, Sparkles, ShieldCheck,
 } from "lucide-react";
 import { LogoBanner } from "@/components/Logo";
 import { FEATURE_VISIBILITY, PUBLIC_SIGNUP_ENABLED } from "@shared/platform-config";
@@ -18,9 +18,8 @@ import { FEATURE_VISIBILITY, PUBLIC_SIGNUP_ENABLED } from "@shared/platform-conf
 // the product does before they type a character.
 const FEATURES = [
   { icon: Zap, color: "text-emerald-400", bg: "bg-emerald-500/15 border-emerald-500/25", title: "AI Lineup Optimizer", desc: "LP-solved lineups with Monte Carlo simulation for DraftKings." },
-  { icon: TrendingUp, color: "text-purple-400", bg: "bg-purple-500/15 border-purple-500/25", title: "Prop Betting Picks", desc: "Sportsbook prop lines analyzed and graded across every active sport." },
+  { icon: TrendingUp, color: "text-purple-400", bg: "bg-purple-500/15 border-purple-500/25", title: "Prop Bets", desc: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side." },
   { icon: Trophy, color: "text-amber-400", bg: "bg-amber-500/15 border-amber-500/25", title: "Live Draft Hub", desc: "Live ESPN-ranked fantasy draft board, Mock Draft Simulator & cheat sheets." },
-  { icon: Target, color: "text-cyan-400", bg: "bg-cyan-500/15 border-cyan-500/25", title: "PrizePicks Builder", desc: "AI-built entries with correlation-aware pick combos and line movement." },
   { icon: Bell, color: "text-red-400", bg: "bg-red-500/15 border-red-500/25", title: "Real-Time Injury Alerts", desc: "Live statuses baked into every projection before lock." },
   { icon: BarChart3, color: "text-blue-400", bg: "bg-blue-500/15 border-blue-500/25", title: "Track Record Dashboard", desc: "Your results vs. optimal and the field — measured, not guessed." },
 ];
@@ -28,7 +27,7 @@ const FEATURES = [
 const MOBILE_PILLS = [
   { icon: Zap, label: "AI Optimizer" },
   { icon: Trophy, label: "Draft Hub" },
-  { icon: Target, label: "PrizePicks" },
+  { icon: TrendingUp, label: "Prop Bets" },
 ];
 
 function TrialBadge() {
