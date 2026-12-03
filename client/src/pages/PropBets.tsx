@@ -50,12 +50,25 @@ interface PropBet {
   opponent: string | null;
   propType: string;
   line: string;
-  /** Side with the higher no-vig market probability ("Over" | "Under"). */
+  /** Side with the better expected value at the best available price ("Over" | "Under"). */
   pick: string;
-  /** No-vig market probability (%) of `pick`, from DraftKings Sportsbook odds. */
+  /** Consensus no-vig probability (%) of `pick` across US sportsbooks. */
   confidence: string;
   gameInfo: string | null;
   isLocked: boolean;
+  /** Expected value (%) of `pick` at the best price; positive = the price beats the consensus. */
+  edge?: string | null;
+  bestOdds?: number | null;
+  bestBook?: string | null;
+  bookCount?: number | null;
+}
+
+/** Minimum edge (%) and books for a pick to be flagged as a value play. */
+const VALUE_EDGE_MIN = 2;
+const VALUE_BOOKS_MIN = 3;
+
+function formatAmerican(odds: number): string {
+  return odds > 0 ? `+${odds}` : `${odds}`;
 }
 
 interface PropsResponse {
@@ -64,6 +77,8 @@ interface PropsResponse {
   totalCount: number;
   lockedCount?: number;
   maxPerSport: number;
+  /** True while the server is fetching today's lines. */
+  refreshing?: boolean;
 }
 
 const SPORT_ICON_COMPONENTS: Record<string, typeof Trophy> = {
@@ -86,6 +101,9 @@ function PropCard({ prop }: { prop: PropBet }) {
   const prob = Number(prop.confidence);
   const hasProb = Number.isFinite(prob);
   const isOver = prop.pick === "Over";
+  const edge = prop.edge != null ? Number(prop.edge) : null;
+  const books = prop.bookCount ?? 0;
+  const isValue = edge != null && edge >= VALUE_EDGE_MIN && books >= VALUE_BOOKS_MIN;
   const { matchup, time } = getGameTime(prop.gameInfo);
   const hasTeams = Boolean(prop.team && prop.opponent);
 
@@ -112,6 +130,11 @@ function PropCard({ prop }: { prop: PropBet }) {
             )}
           </div>
         </div>
+        {isValue && (
+          <Badge className="bg-amber-500/15 text-amber-400 border-amber-500/30 text-[10px] font-black shrink-0" data-testid={`prop-value-${prop.id}`}>
+            VALUE +{edge!.toFixed(1)}%
+          </Badge>
+        )}
       </div>
 
       <h3 className="text-base font-bold text-white mb-2" data-testid={`prop-player-${prop.id}`}>{prop.playerName}</h3>
@@ -138,7 +161,15 @@ function PropCard({ prop }: { prop: PropBet }) {
           )}
         </div>
       </div>
-      <p className="text-[10px] text-slate-500 mt-2">Market lean: the side DraftKings Sportsbook prices as more likely, with the vig removed.</p>
+      {prop.bestOdds != null && prop.bestBook ? (
+        <p className="text-[11px] text-slate-400 mt-2" data-testid={`prop-best-price-${prop.id}`}>
+          Best price <span className="font-black text-white">{formatAmerican(prop.bestOdds)}</span> at {prop.bestBook}
+          {edge != null && <> · expected value <span className={`font-black ${edge > 0 ? "text-emerald-400" : "text-slate-300"}`}>{edge > 0 ? "+" : ""}{edge.toFixed(1)}%</span></>}
+          {books > 0 && <span className="text-slate-500"> · {books} book{books !== 1 ? "s" : ""}</span>}
+        </p>
+      ) : (
+        <p className="text-[10px] text-slate-500 mt-2">Market lean: the side the sportsbook prices as more likely, with the vig removed.</p>
+      )}
     </Card>
   );
 }
@@ -170,8 +201,8 @@ function LockedPropCard({ index, sport, tier }: { index: number; sport: string; 
 
 export default function PropBets() {
   usePageMeta({
-    title: "Prop Bets - DraftKings Sportsbook Player Props",
-    description: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side.",
+    title: "Prop Bets - Best Value Player Props",
+    description: "Today's player props from US sportsbooks, ranked by expected value against the market's no-vig consensus.",
     path: "/props",
   });
   const searchString = useSearch();
@@ -187,7 +218,8 @@ export default function PropBets() {
 
   const { data, isLoading } = useQuery<PropsResponse>({
     queryKey: [`/api/props?sport=${sport}`],
-    refetchInterval: 300000,
+    // Poll quickly while the server is fetching today's lines.
+    refetchInterval: (query) => (query.state.data?.refreshing ? 20000 : 300000),
   });
 
   const tier = data?.tier || "guest";
@@ -212,7 +244,7 @@ export default function PropBets() {
                 <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/20 text-xs font-black">SPORTSBOOK LINES</Badge>
               </div>
               <p className="text-slate-400 max-w-2xl">
-                Player-prop lines posted by DraftKings Sportsbook, with the vig removed so you can see the market's probability for each side.
+                Today's player props from every major US sportsbook, ranked by value: the best available price compared with the market's consensus odds.
                 {isGuest && <span className="text-amber-400 font-bold ml-1">Sign in to see more lines.</span>}
               </p>
             </div>
@@ -252,8 +284,9 @@ export default function PropBets() {
         <div className="bg-slate-800/30 border border-slate-800 rounded-xl p-4 mb-8 flex gap-3" data-testid="market-probability-explainer">
           <Scale className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
           <div className="text-xs text-slate-400 leading-relaxed">
-            <span className="font-bold text-white">Market probability</span> converts the Over and Under prices to implied probabilities and normalizes them to 100%, removing the sportsbook's margin.
-            It reflects what the market thinks, not an EliteLineup prediction, and it is not a guarantee of an edge.
+            <span className="font-bold text-white">Market probability</span> is the consensus across US sportsbooks: each book's Over and Under prices are converted to probabilities with its margin removed, then averaged.
+            {" "}<span className="font-bold text-white">Expected value</span> compares that probability with the best price available. Picks marked VALUE beat the consensus by at least {VALUE_EDGE_MIN}% across {VALUE_BOOKS_MIN}+ books.
+            These are market-based estimates, not guarantees.
           </div>
         </div>
 
@@ -275,8 +308,12 @@ export default function PropBets() {
           ) : totalCount === 0 ? (
             <div className="py-12 px-4 text-center bg-slate-800/20 rounded-2xl border border-dashed border-slate-800/50" data-testid="props-empty-state">
               <Info className="w-6 h-6 text-slate-500 mx-auto mb-3" />
-              <p className="text-slate-300 text-sm font-bold">No sportsbook lines posted yet for {sport}.</p>
-              <p className="text-slate-500 text-xs mt-1">Lines appear here when DraftKings Sportsbook posts them.</p>
+              <p className="text-slate-300 text-sm font-bold">
+                {data?.refreshing ? `Fetching today's ${sport} lines…` : `No sportsbook lines posted yet for ${sport}.`}
+              </p>
+              <p className="text-slate-500 text-xs mt-1">
+                {data?.refreshing ? "This usually takes under a minute." : "Lines appear here when sportsbooks post them for today's games."}
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -290,7 +327,7 @@ export default function PropBets() {
 
         <div className="border-t border-slate-800 pt-8 mt-4">
           <p className="text-[11px] text-slate-400 text-center max-w-2xl mx-auto leading-relaxed" data-testid="props-disclaimer">
-            Lines are from DraftKings Sportsbook via The Odds API and are for informational purposes only; they can move or come down at any time.
+            Lines are from US sportsbooks via The Odds API and are for informational purposes only; they can move or come down at any time.
             Must be 21+ and present in states where sports betting is legal. Please play responsibly.
             If you or someone you know has a gambling problem, call 1-800-GAMBLER.
           </p>

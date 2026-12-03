@@ -447,6 +447,7 @@ export async function registerRoutes(
 ): Promise<Server> {
   await setupAuth(app);
   registerAuthRoutes(app);
+  await ensurePropValueColumns();
   registerRevenueRoutes(app, { buildAdjustedPool });
   // Seasonal availability is reversible; keep historical records and scoring intact.
   app.use("/api", async (req, res, next) => {
@@ -6620,8 +6621,11 @@ export async function registerRoutes(
     const sport = rawSport && validSports.includes(rawSport) ? rawSport : undefined;
     const today = getEasternToday();
     const allProps = await storage.getPropsByDate(today, sport);
-    
-    const sorted = allProps.sort((a, b) => Number(b.confidence) - Number(a.confidence));
+    // Nothing for today yet (new day, or the server slept through the hourly
+    // run): start a refresh in the background; the page polls until it lands.
+    const refreshing = allProps.length === 0 ? ensureTodaysProps(today) : false;
+
+    const sorted = allProps.sort(comparePropValue);
 
     let tier = "free";
     let isAuthenticated = false;
@@ -6650,7 +6654,7 @@ export async function registerRoutes(
         }
       }
       const lockedCount = sorted.length - freeProps.length;
-      return res.json({ props: freeProps, tier: "guest", totalCount: sorted.length, lockedCount, maxPerSport: 1 });
+      return res.json({ props: freeProps, tier: "guest", totalCount: sorted.length, lockedCount, maxPerSport: 1, refreshing });
     }
 
     if (tier === "pro") {
@@ -6658,27 +6662,19 @@ export async function registerRoutes(
       for (const sportKey of Object.keys(propsBySport)) {
         limitedProps.push(...propsBySport[sportKey].slice(0, maxPerSport));
       }
-      return res.json({ props: limitedProps, tier, totalCount: sorted.length, maxPerSport });
+      return res.json({ props: limitedProps, tier, totalCount: sorted.length, maxPerSport, refreshing });
     }
 
     const visibleProps: typeof sorted = [];
     let lockedCount = 0;
     for (const sportKey of Object.keys(propsBySport)) {
       const sportProps = propsBySport[sportKey];
-      const selected = sportProps.slice(0, maxPerSport);
-      const hasGold = selected.some(p => Number(p.confidence) >= 78);
-      if (!hasGold) {
-        const goldPick = sportProps.find(p => Number(p.confidence) >= 78);
-        if (goldPick && selected.length > 0) {
-          selected[selected.length - 1] = goldPick;
-          selected.sort((a, b) => Number(b.confidence) - Number(a.confidence));
-        }
-      }
-      visibleProps.push(...selected);
+      // Already sorted best value first.
+      visibleProps.push(...sportProps.slice(0, maxPerSport));
       lockedCount += Math.max(0, sportProps.length - maxPerSport);
     }
 
-    res.json({ props: visibleProps, tier, totalCount: sorted.length, lockedCount, maxPerSport });
+    res.json({ props: visibleProps, tier, totalCount: sorted.length, lockedCount, maxPerSport, refreshing });
   });
 
   app.get("/api/active-sports", async (req, res) => {
@@ -6859,14 +6855,67 @@ export async function registerRoutes(
 // When there is no ODDS_API_KEY or no lines are posted, nothing is written and
 // the Prop Bets page shows an empty state. No synthetic lines are generated.
 //
-// The scheduler calls generateDailyProps every hour. Hitting The Odds API that often burns the credit quota,
-// so refresh from the API at most every 6 hours and keep existing props whenever a refresh produces nothing.
-let lastPropsApiFetchAt = 0;
-const PROPS_API_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// The scheduler calls generateDailyProps every hour, at startup, and the Prop
+// Bets API calls it when today has no props (Autoscale servers sleep, so a
+// timer alone isn't reliable). Each refresh costs Odds API credits, so it runs
+// at most every PROPS_REFRESH_HOURS (default 6), measured from the newest
+// stored fetch so restarts don't trigger extra pulls. One refresh at a time.
+/** Adds the Dec 2026 value columns to props if the table predates them (no drizzle push needed). */
+async function ensurePropValueColumns(): Promise<void> {
+  try {
+    await db.execute(sql`ALTER TABLE props
+      ADD COLUMN IF NOT EXISTS edge numeric,
+      ADD COLUMN IF NOT EXISTS best_odds integer,
+      ADD COLUMN IF NOT EXISTS best_book text,
+      ADD COLUMN IF NOT EXISTS book_count integer,
+      ADD COLUMN IF NOT EXISTS fetched_at timestamp DEFAULT now()`);
+  } catch (err) {
+    console.error("[Props] could not add value columns:", err);
+  }
+}
 
-export async function generateDailyProps(date: string) {
+/** Best value first: expected value at the best price, then consensus probability. */
+export function comparePropValue(
+  a: { edge?: string | number | null; confidence: string | number },
+  b: { edge?: string | number | null; confidence: string | number },
+): number {
+  const ea = a.edge == null ? -Infinity : Number(a.edge);
+  const eb = b.edge == null ? -Infinity : Number(b.edge);
+  if (ea !== eb) return eb - ea;
+  return Number(b.confidence) - Number(a.confidence);
+}
+
+let propsRefreshInFlight: Promise<void> | null = null;
+let lastPropsAttemptAt = 0;
+
+function propsRefreshIntervalMs(): number {
+  const h = Number(process.env.PROPS_REFRESH_HOURS);
+  return (Number.isFinite(h) && h > 0 ? h : 6) * 60 * 60 * 1000;
+}
+
+export function generateDailyProps(date: string, opts: { force?: boolean } = {}): Promise<void> {
+  if (propsRefreshInFlight) return propsRefreshInFlight;
+  propsRefreshInFlight = refreshDailyProps(date, opts)
+    .catch(err => console.error("[Props] refresh failed:", err))
+    .finally(() => { propsRefreshInFlight = null; });
+  return propsRefreshInFlight;
+}
+
+/** Non-blocking: start a refresh when today has nothing, at most every 15 minutes. */
+export function ensureTodaysProps(date: string): boolean {
+  if (propsRefreshInFlight) return true;
+  if (Date.now() - lastPropsAttemptAt < 15 * 60 * 1000) return false;
+  void generateDailyProps(date);
+  return true;
+}
+
+async function refreshDailyProps(date: string, opts: { force?: boolean }) {
   const existingProps = await storage.getPropsByDate(date);
-  if (existingProps.length > 0 && Date.now() - lastPropsApiFetchAt < PROPS_API_MIN_INTERVAL_MS) return;
+  if (existingProps.length > 0 && !opts.force) {
+    const fetchedAt = await storage.getPropsFetchedAt(date).catch(() => null);
+    if (fetchedAt && Date.now() - fetchedAt.getTime() < propsRefreshIntervalMs()) return;
+  }
+  lastPropsAttemptAt = Date.now();
 
   const apiKey = process.env.ODDS_API_KEY;
   if (!apiKey) {
@@ -6875,8 +6924,7 @@ export async function generateDailyProps(date: string) {
     return;
   }
 
-  lastPropsApiFetchAt = Date.now();
-  console.log("[Props] Fetching DraftKings Sportsbook player props from The Odds API...");
+  console.log("[Props] Fetching sportsbook player props from The Odds API...");
   const allProps: InsertProp[] = [];
 
   // Per-sport name -> DK team map, used to tag each player with his real team.
@@ -6896,7 +6944,7 @@ export async function generateDailyProps(date: string) {
   for (const sport of ACTIVE_SPORTS) {
     if (!PROPS_SUPPORTED_SPORTS.includes(sport)) continue;
     try {
-      const maxEvents = sport === "SOCCER" ? 12 : 3;
+      const maxEvents = sport === "SOCCER" ? 12 : (Number(process.env.PROPS_MAX_EVENTS) > 0 ? Number(process.env.PROPS_MAX_EVENTS) : 3);
       const apiProps = await fetchAllPropsForSport(sport, maxEvents, teamMapsBySport.get(sport));
       if (apiProps.length === 0) {
         console.log(`[Props] No sportsbook lines posted for ${sport}`);
@@ -6918,11 +6966,16 @@ export async function generateDailyProps(date: string) {
           propType: p.propType,
           line: p.line,
           pick: p.pick,
-          // No-vig market probability (%) of the leaning side; not a model prediction.
+          // Consensus no-vig probability (%) of the pick across US sportsbooks.
           confidence: p.confidence,
           gameInfo: gameInfoWithTime,
           isLocked: false,
           createdDate: date,
+          edge: p.edge.toFixed(1),
+          bestOdds: p.americanOdds,
+          bestBook: p.bestBook,
+          bookCount: p.bookCount,
+          fetchedAt: new Date(),
         });
       }
       console.log(`[Props] Got ${apiProps.length} sportsbook props for ${sport}`);
@@ -6940,7 +6993,7 @@ export async function generateDailyProps(date: string) {
 
   await storage.clearPropsByDate(date);
 
-  allProps.sort((a, b) => Number(b.confidence) - Number(a.confidence));
+  allProps.sort(comparePropValue);
 
   const FREE_PICKS = 3;
   for (let i = 0; i < allProps.length; i++) {
@@ -8113,12 +8166,8 @@ export async function seedDatabase(forceRefresh = false) {
     console.log(`[DK] Deactivated expired alternate slate ${stale.id} after latest game ${latestGameStart.toISOString()}`);
   }
 
-  const today = getEasternToday();
-  const existingProps = await storage.getPropsByDate(today);
-  if (existingProps.length === 0) {
-    await generateDailyProps(today);
-    console.log("Generated daily prop bets");
-  }
+  // Prop Bets are refreshed on their own schedule (server/index.ts) and on
+  // demand by GET /api/props; nothing to do here.
 
   await generatePlayerBoostsAndInjuries();
 

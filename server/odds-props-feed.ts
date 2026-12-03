@@ -9,7 +9,8 @@
 //   - ODDS_PROPS_MAX_EVENTS_PER_RUN (default 10) events fetched per sport per run
 //   - an event is re-fetched at most every ODDS_PROPS_REFRESH_MIN (default 60)
 //     minutes, and only every 6h while it is more than 12h from tip/puck/kick
-//   - refresh stops when x-requests-remaining drops below ODDS_PROPS_MIN_REMAINING (200);
+//   - refresh stops when x-requests-remaining drops below ODDS_PROPS_MIN_REMAINING (1000, so the
+//     Prop Bets page keeps credits on small plans);
 //     it probes again after 1 h or at the start of a new month
 //   - scheduled runs are paced: (credits left − floor) ÷ days left in the month
 //     per day (set ODDS_PROPS_PACING=0 to turn off)
@@ -258,7 +259,7 @@ export async function refreshPropFeed(sport: string, opts: { force?: boolean } =
 
     const refreshMs = envInt("ODDS_PROPS_REFRESH_MIN", 60) * 60 * 1000;
     const maxEvents = envInt("ODDS_PROPS_MAX_EVENTS_PER_RUN", 10);
-    const minRemaining = envInt("ODDS_PROPS_MIN_REMAINING", 200);
+    const minRemaining = envInt("ODDS_PROPS_MIN_REMAINING", 1000);
 
     const feed = feeds.get(S) ?? { players: new Map(), events: new Map(), lastRunAt: 0 };
     feeds.set(S, feed);
@@ -307,6 +308,7 @@ export async function refreshPropFeed(sport: string, opts: { force?: boolean } =
       const url = `${ODDS_API_BASE}/sports/${sportKey}/events/${ev.id}/odds?apiKey=${apiKey}` +
         `&regions=us&markets=${markets}&bookmakers=${BOOK_PRIORITY.join(",")}&oddsFormat=american`;
       const parsed = parseEventOdds(await fetchOdds(url));
+      await new Promise(r => setTimeout(r, 400)); // avoid HTTP 429 (too many requests)
       if (!parsed) continue;
       result.eventsFetched++;
       // Replace this event's players.

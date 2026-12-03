@@ -157,6 +157,12 @@ export const props = pgTable("props", {
   gameInfo: text("game_info"),
   isLocked: boolean("is_locked").notNull().default(false),
   createdDate: date("created_date").notNull().defaultNow(),
+  // Value ranking (added Dec 2026; created at startup by ensurePropValueColumns)
+  edge: numeric("edge"),
+  bestOdds: integer("best_odds"),
+  bestBook: text("best_book"),
+  bookCount: integer("book_count"),
+  fetchedAt: timestamp("fetched_at").defaultNow(),
 });
 
 export const insertPropSchema = createInsertSchema(props).omit({ id: true });

@@ -428,6 +428,12 @@ app.use((req, res, next) => {
     () => {
       log(`serving on port ${port}`);
 
+      // Prop Bets refresh runs on its own, so slow startup work (DK seeding,
+      // ESPN roster lookups) can't keep today's props from being posted.
+      setTimeout(() => {
+        generateDailyProps(getEasternToday()).catch(err => console.error("[Props] startup refresh failed:", err));
+      }, 20_000);
+
       (async () => {
         try {
           await seedDefaultUser();
@@ -613,6 +619,8 @@ app.use((req, res, next) => {
       cron.schedule("30 * * * *", async () => {
         try {
           log("Starting scheduled seed data refresh", "cron");
+          // Props first and not awaited: seeding below can run long.
+          generateDailyProps(getEasternToday()).catch(err => console.error("[Props] hourly refresh failed:", err));
           const expiredCount = await storage.deleteExpiredLineups();
           if (expiredCount > 0) log(`Moved ${expiredCount} expired lineup(s) to review`, "cron");
           await seedDatabase(true);
@@ -621,8 +629,6 @@ app.use((req, res, next) => {
               await refreshRecentlyPlayed(sport);
             } catch {}
           }
-          const today = getEasternToday();
-          await generateDailyProps(today);
           try {
             await runScoutForAllSports(async (sport: string) => {
               const allSlates = await storage.getSlates();

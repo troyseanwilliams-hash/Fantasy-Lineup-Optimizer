@@ -79,6 +79,12 @@ export interface ParsedProp {
   gameInfo: string;
   commenceTime: string;
   americanOdds: number;
+  /** Expected value (%) of betting `pick` at the best price, vs the consensus no-vig probability. */
+  edge: number;
+  /** Book offering the best price on `pick`. */
+  bestBook: string;
+  /** Number of books quoting both sides at this line (consensus size). */
+  bookCount: number;
 }
 
 function getApiKey(): string {
@@ -130,70 +136,138 @@ export async function getEventPlayerProps(
   if (markets.length === 0) return [];
 
   const marketsParam = markets.join(",");
-  const url = `${ODDS_API_BASE}/sports/${sportKey}/events/${eventId}/odds?apiKey=${apiKey}&regions=us&markets=${marketsParam}&oddsFormat=american&bookmakers=draftkings`;
+  // Credits are billed per market per region, not per bookmaker, so pulling
+  // every US book costs the same as DraftKings alone and gives a consensus.
+  const url = `${ODDS_API_BASE}/sports/${sportKey}/events/${eventId}/odds?apiKey=${apiKey}&regions=us&markets=${marketsParam}&oddsFormat=american`;
 
   const data = await fetchJson<OddsEventWithOdds>(url);
   if (!data || !data.bookmakers || data.bookmakers.length === 0) return [];
 
-  const props: ParsedProp[] = [];
-  const gameInfo = `${awayTeam} @ ${homeTeam}`;
+  const homeAbbr = abbreviateTeam(homeTeam);
+  const awayAbbr = abbreviateTeam(awayTeam);
+  return rankPropPicks(data.bookmakers).map(r => ({
+    sport,
+    playerName: r.playerName,
+    // Team is unknown from the odds feed alone; fetchAllPropsForSport
+    // resolves it from the DK player pool. Never guess the home team.
+    team: "",
+    opponent: "",
+    propType: MARKET_DISPLAY_NAME[r.marketKey] || r.marketKey,
+    line: r.line.toString(),
+    pick: r.pick,
+    confidence: (r.fairProb * 100).toFixed(1),
+    gameInfo: `${awayAbbr} @ ${homeAbbr}`,
+    commenceTime,
+    americanOdds: r.bestPrice,
+    edge: Math.round(r.edge * 1000) / 10,
+    bestBook: r.bestBook,
+    bookCount: r.bookCount,
+  }));
+}
 
-  for (const bookmaker of data.bookmakers) {
-    for (const market of bookmaker.markets) {
-      const displayName = MARKET_DISPLAY_NAME[market.key] || market.key;
+export interface RankedPick {
+  playerName: string;
+  marketKey: string;
+  line: number;
+  pick: "Over" | "Under";
+  /** Consensus no-vig probability of `pick` (0–1). */
+  fairProb: number;
+  bestPrice: number;
+  bestBook: string;
+  /** Expected value per unit staked at bestPrice (e.g. 0.031 = +3.1%). */
+  edge: number;
+  bookCount: number;
+}
 
-      const playerOutcomes = new Map<string, OddsOutcome[]>();
-      for (const outcome of market.outcomes) {
-        if (!outcome.description) continue;
-        const key = `${outcome.description}_${outcome.point}`;
-        if (!playerOutcomes.has(key)) playerOutcomes.set(key, []);
-        playerOutcomes.get(key)!.push(outcome);
+export function americanToDecimal(american: number): number {
+  return american > 0 ? 1 + american / 100 : 1 + 100 / -american;
+}
+
+/**
+ * One pick per player and market. Uses the line most books quote; the fair
+ * probability is the average no-vig probability across books quoting both
+ * sides there; the pick is the side with the better expected value at the
+ * best available price.
+ */
+export function rankPropPicks(bookmakers: OddsBookmaker[]): RankedPick[] {
+  type Quote = { book: string; over?: number; under?: number };
+  // player|market -> point -> quotes
+  const groups = new Map<string, { player: string; market: string; byPoint: Map<number, Quote[]> }>();
+  for (const bm of bookmakers) {
+    for (const market of bm.markets || []) {
+      const perBook = new Map<string, Quote>();
+      for (const o of market.outcomes || []) {
+        if (!o.description || !Number.isFinite(o.point) || !Number.isFinite(o.price)) continue;
+        const k = `${o.description}|${o.point}`;
+        const q = perBook.get(k) ?? { book: bm.title || bm.key };
+        if (o.name === "Over") q.over = o.price;
+        else if (o.name === "Under") q.under = o.price;
+        perBook.set(k, q);
       }
-
-      playerOutcomes.forEach((outcomes) => {
-        const overOutcome = outcomes.find((o: OddsOutcome) => o.name === "Over");
-        const underOutcome = outcomes.find((o: OddsOutcome) => o.name === "Under");
-        if (!overOutcome || !underOutcome) return;
-
-        // Strip the sportsbook's vig: normalize the two implied probabilities
-        // so they sum to 1. This is the market's fair probability, not a model.
-        const overImplied = americanToImpliedProb(overOutcome.price);
-        const underImplied = americanToImpliedProb(underOutcome.price);
-        const total = overImplied + underImplied;
-        if (!(total > 0)) return;
-        const overNoVig = overImplied / total;
-        const underNoVig = underImplied / total;
-
-        // "pick" is the market lean (side with the higher no-vig probability).
-        const pick = overNoVig >= underNoVig ? "Over" : "Under";
-        const odds = pick === "Over" ? overOutcome.price : underOutcome.price;
-        const marketProbability = Math.max(overNoVig, underNoVig) * 100;
-
-        const playerName = overOutcome.description;
-        const homeAbbr = abbreviateTeam(homeTeam);
-        const awayAbbr = abbreviateTeam(awayTeam);
-        const abbrevGameInfo = `${awayAbbr} @ ${homeAbbr}`;
-
-        // Team is unknown from the odds feed alone; fetchAllPropsForSport
-        // resolves it from the DK player pool. Never guess the home team.
-        props.push({
-          sport,
-          playerName,
-          team: "",
-          opponent: "",
-          propType: displayName,
-          line: overOutcome.point.toString(),
-          pick,
-          confidence: marketProbability.toFixed(1),
-          gameInfo: abbrevGameInfo,
-          commenceTime,
-          americanOdds: odds,
-        });
-      });
+      for (const [k, q] of perBook) {
+        const cut = k.lastIndexOf("|");
+        const player = k.slice(0, cut);
+        const point = Number(k.slice(cut + 1));
+        const gk = `${player}|${market.key}`;
+        const g = groups.get(gk) ?? { player, market: market.key, byPoint: new Map() };
+        const list = g.byPoint.get(point) ?? [];
+        list.push(q);
+        g.byPoint.set(point, list);
+        groups.set(gk, g);
+      }
     }
   }
 
-  return props;
+  const out: RankedPick[] = [];
+  for (const g of groups.values()) {
+    let best: { point: number; quotes: Quote[]; twoSided: number } | null = null;
+    for (const [point, quotes] of g.byPoint) {
+      const twoSided = quotes.filter(q => q.over != null && q.under != null).length;
+      if (!best || twoSided > best.twoSided || (twoSided === best.twoSided && quotes.length > best.quotes.length)) {
+        best = { point, quotes, twoSided };
+      }
+    }
+    if (!best || best.twoSided === 0) continue;
+
+    let overSum = 0;
+    for (const q of best.quotes) {
+      if (q.over == null || q.under == null) continue;
+      const o = americanToImpliedProb(q.over);
+      const u = americanToImpliedProb(q.under);
+      overSum += o / (o + u);
+    }
+    const fairOver = overSum / best.twoSided;
+
+    const bestSide = (side: "over" | "under") => {
+      let price: number | null = null;
+      let book = "";
+      for (const q of best!.quotes) {
+        const v = q[side];
+        if (v == null) continue;
+        if (price == null || americanToDecimal(v) > americanToDecimal(price)) { price = v; book = q.book; }
+      }
+      return { price, book };
+    };
+    const bo = bestSide("over");
+    const bu = bestSide("under");
+    const evOver = bo.price != null ? fairOver * americanToDecimal(bo.price) - 1 : -Infinity;
+    const evUnder = bu.price != null ? (1 - fairOver) * americanToDecimal(bu.price) - 1 : -Infinity;
+    const over = evOver >= evUnder;
+    const side = over ? bo : bu;
+    if (side.price == null) continue;
+    out.push({
+      playerName: g.player,
+      marketKey: g.market,
+      line: best.point,
+      pick: over ? "Over" : "Under",
+      fairProb: over ? fairOver : 1 - fairOver,
+      bestPrice: side.price,
+      bestBook: side.book,
+      edge: over ? evOver : evUnder,
+      bookCount: best.twoSided,
+    });
+  }
+  return out.sort((a, b) => b.edge - a.edge);
 }
 
 function americanToImpliedProb(american: number): number {
@@ -297,6 +371,8 @@ export async function fetchAllPropsForSport(sport: string, maxEvents: number = 3
       }
       allProps.push(...props);
       console.log(`[OddsAPI] Got ${props.length} props from ${event.away_team} @ ${event.home_team}`);
+      // The Odds API returns 429 when requests arrive too fast.
+      await new Promise(r => setTimeout(r, 400));
     } catch (err) {
       console.error(`[OddsAPI] Error fetching props for event ${event.id}:`, err);
     }
