@@ -331,6 +331,9 @@ export function propBlendWeight(): number {
   return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.5;
 }
 
+/** Share of the prop-implied projection used for a player with no DK season average. */
+export const NO_EVIDENCE_PROP_FACTOR = 0.85;
+
 const MAJOR_IMPUTED = new Set(["rebounds", "assists", "goals", "receptions", "td"]);
 
 /** Apply guard + blend. Exported for tests. Returns null when rejected. */
@@ -382,7 +385,10 @@ export function applyPropProjections<T extends { name: string; team: string; pos
       if (isUserAdjusted && typeof anyP.id === "number" && isUserAdjusted(anyP.id)) return p;
       if (S === "NFL" && Number(anyP.marketBlendWeight) > 0) return p;
       const model = Number(p.projectedPoints);
-      if (!(model > 0)) return p;
+      // No model projection and no DK season average (see unproven-players.ts):
+      // posted sportsbook lines are the only evidence he plays, so use them.
+      const noEvidence = !(model > 0) && !(Number(anyP.fppg) > 0);
+      if (!(model > 0) && !noEvidence) return p;
       const norm = normalizePlayerName(p.name);
       if ((nameCounts.get(norm) ?? 0) > 1) return p;
       const lines = feed.players.get(norm);
@@ -393,6 +399,18 @@ export function applyPropProjections<T extends { name: string; team: string; pos
         : null;
       const proj = projectFromLines(S, pos, lines, winProb);
       if (!proj) return p;
+      if (noEvidence) {
+        if (!(proj.points > 0)) return p;
+        // Discounted: lines exist for him, but nothing on his own record backs them.
+        const pts = Math.round(proj.points * NO_EVIDENCE_PROP_FACTOR * 100) / 100;
+        blendedCount++;
+        return {
+          ...p,
+          projectedPoints: pts.toString(),
+          propProjection: Math.round(proj.points * 100) / 100,
+          propBlendWeight: 1,
+        } as T;
+      }
       const b = blendWithProp(model, proj);
       if (!b) return p;
       blendedCount++;

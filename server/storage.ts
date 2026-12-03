@@ -38,6 +38,9 @@ import {
 import { authStorage, type IAuthStorage } from "./replit_integrations/auth/storage";
 import { applyNFLRosterEligibility } from "./nfl-roster-eligibility";
 import { applyGolfMissedCutEligibility } from "./golf-missed-cut";
+import { applyUnprovenGuard, recoveryKey, unprovenCandidates } from "./unproven-players";
+
+const unprovenRecoveryCache = new Map<number, { at: number; recovered: Map<string, number> }>();
 
 const RETIRED_PLAYER_DETAIL = "No longer listed in the current contest player pool";
 
@@ -410,15 +413,62 @@ export class DatabaseStorage implements IStorage {
     // Practice-squad status is a derived live overlay.  Never write it to
     // player rows: an elevated player must regain the stored baseline as soon
     // as ESPN reports an explicit active status.
-    if (slate?.sport?.toUpperCase() === "NFL") {
-      return applyNFLRosterEligibility(slatePlayers);
-    }
     if (slate?.sport?.toUpperCase() === "GOLF") {
       // A missed-cut status is also a derived live overlay. Keep rows,
       // projections, history, and saved snapshots unchanged.
       return applyGolfMissedCutEligibility(slatePlayers, slate);
     }
-    return slatePlayers;
+    // Players with no DK season average keep a salary-guess projection in the
+    // row; replace it (read-time only) so the optimizer doesn't roster players
+    // who haven't played. See unproven-players.ts.
+    const sport = String(slate.sport || "").toUpperCase();
+    const guarded = await this.guardUnprovenPlayers(slatePlayers, sport, slateId);
+    if (sport === "NFL") {
+      return applyNFLRosterEligibility(guarded);
+    }
+    return guarded;
+  }
+
+  private async guardUnprovenPlayers(slatePlayers: Player[], sport: string, slateId: number): Promise<Player[]> {
+    try {
+      const candidates = unprovenCandidates(slatePlayers, sport);
+      if (candidates.length === 0) return slatePlayers;
+      // getPlayersBySlate runs on every optimize call; cache the cross-slate
+      // lookup per slate for 10 minutes.
+      const cached = unprovenRecoveryCache.get(slateId);
+      if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+        return applyUnprovenGuard(slatePlayers, sport, cached.recovered);
+      }
+      const names = Array.from(new Set(candidates.map(p => p.name)));
+      const recovered = new Map<string, number>();
+      for (let i = 0; i < names.length; i += 500) {
+        const rows = await db
+          .select({ name: players.name, team: players.team, fppg: players.fppg })
+          .from(players)
+          .innerJoin(slates, eq(players.slateId, slates.id))
+          .where(and(
+            inArray(players.name, names.slice(i, i + 500)),
+            ne(players.slateId, slateId),
+            eq(slates.platform, "draftkings"),
+            sql`upper(${slates.sport}) = ${sport}`,
+            gt(players.fppg, "0"),
+          ))
+          .orderBy(desc(players.id))
+          .limit(5000);
+        for (const r of rows) {
+          const key = recoveryKey(r.name, r.team);
+          if (!recovered.has(key)) recovered.set(key, Number(r.fppg));
+        }
+      }
+      unprovenRecoveryCache.set(slateId, { at: Date.now(), recovered });
+      if (unprovenRecoveryCache.size > 200) {
+        for (const [k, v] of unprovenRecoveryCache) if (Date.now() - v.at > 10 * 60 * 1000) unprovenRecoveryCache.delete(k);
+      }
+      return applyUnprovenGuard(slatePlayers, sport, recovered);
+    } catch (err) {
+      console.warn("[UnprovenGuard] lookup failed; zeroing salary guesses without recovery:", err);
+      return applyUnprovenGuard(slatePlayers, sport);
+    }
   }
 
   async getAllPlayers(): Promise<Player[]> {
