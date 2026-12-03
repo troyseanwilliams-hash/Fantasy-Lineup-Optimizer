@@ -6,6 +6,8 @@ import { authStorage } from "./storage";
 import { recordFunnelEvent } from "../../funnel";
 import { PUBLIC_SIGNUP_ENABLED } from "@shared/platform-config";
 import { isPlausibleEmail, normalizeEmail, rateLimit } from "../../auth-guards";
+import { sendEmail, welcomeEmail } from "../../email";
+import { ensurePasswordResetTable, registerPasswordResetRoutes } from "../../password-reset";
 
 const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10 });
 const loginIpLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
@@ -41,6 +43,11 @@ export function getSession() {
 export async function setupAuth(app: Express) {
   app.set("trust proxy", 1);
   app.use(getSession());
+
+  await ensurePasswordResetTable().catch((err) => {
+    console.error("[auth] Could not ensure password_reset_tokens table:", err);
+  });
+  registerPasswordResetRoutes(app);
 
   app.post("/api/auth/register", registerLimiter, async (req, res) => {
     if (!PUBLIC_SIGNUP_ENABLED) {
@@ -83,6 +90,8 @@ export async function setupAuth(app: Express) {
 
       (req.session as any).userId = user.id;
       recordFunnelEvent("signup_success", { email, req });
+      // Transactional welcome email; fire-and-forget so signup never waits on Resend.
+      void sendEmail({ to: email, ...welcomeEmail(user.firstName), tags: [{ name: "type", value: "welcome" }] });
       const { password: _, ...safeUser } = user;
       res.json(safeUser);
     } catch (error) {

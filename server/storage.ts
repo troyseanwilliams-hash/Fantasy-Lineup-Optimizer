@@ -92,6 +92,7 @@ export interface IStorage extends IAuthStorage {
   getUnreadAlertCount(userId: string): Promise<number>;
   createAlert(alert: InsertAlert): Promise<Alert>;
   bulkCreateAlerts(alerts: InsertAlert[]): Promise<Alert[]>;
+  getAlertKeysForLineups(lineupIds: number[]): Promise<Set<string>>;
   markAlertRead(id: number, userId: string): Promise<void>;
   markAllAlertsRead(userId: string): Promise<void>;
 
@@ -732,6 +733,15 @@ export class DatabaseStorage implements IStorage {
   async bulkCreateAlerts(insertAlerts: InsertAlert[]): Promise<Alert[]> {
     if (insertAlerts.length === 0) return [];
     return await db.insert(alerts).values(insertAlerts).returning();
+  }
+
+  /** Keys `${lineupId}:${playerId}:${title}` of alerts already raised, used to avoid repeats. */
+  async getAlertKeysForLineups(lineupIds: number[]): Promise<Set<string>> {
+    if (lineupIds.length === 0) return new Set();
+    const rows = await db.select({ lineupId: alerts.lineupId, playerId: alerts.playerId, title: alerts.title })
+      .from(alerts)
+      .where(inArray(alerts.lineupId, lineupIds));
+    return new Set(rows.map((r) => `${r.lineupId}:${r.playerId}:${r.title}`));
   }
 
   async markAlertRead(id: number, userId: string): Promise<void> {

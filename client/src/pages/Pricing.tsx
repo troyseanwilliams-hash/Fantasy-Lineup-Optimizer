@@ -766,7 +766,7 @@ function ReferralCard() {
   const { toast } = useToast();
   const { data } = useQuery<{ code: string; pending: number; rewarded: number }>({ queryKey: ["/api/referral"] });
   if (!data) return null;
-  const link = `${window.location.origin}/?ref=${data.code}`;
+  const link = `https://elitelineup.com/?ref=${data.code}`;
   return (
     <Card className="bg-[#0F1A2E] border-amber-500/20 p-6 mt-6" data-testid="referral-card">
       <div className="flex flex-col md:flex-row md:items-center gap-5">

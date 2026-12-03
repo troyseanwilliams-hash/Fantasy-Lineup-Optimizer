@@ -484,6 +484,15 @@ function formatGameTime(etTimeStr: string): string {
   }
 }
 
+// DK names most competitions "AWAY @ HOME"; soccer is sometimes "HOME vs AWAY".
+function splitCompetitionName(name: string): { away: string; home: string } {
+  const at = name.split(" @ ");
+  if (at.length === 2) return { away: at[0].trim(), home: at[1].trim() };
+  const vs = name.split(/\s+(?:vs\.?|v)\s+/i);
+  if (vs.length === 2) return { away: vs[1].trim(), home: vs[0].trim() };
+  return { away: at[0]?.trim() || "", home: at[1]?.trim() || "" };
+}
+
 // Keep the exact provider timestamp in the existing gameInfo column.  The
 // displayed ET time is not enough to distinguish a Monday game in a Sun-Mon
 // slate from a Sunday game at the same clock time.
@@ -590,14 +599,12 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
     return true;
   });
 
-  if (sport === "GOLF" && uniquePlayers.every(p => !p.salary || p.salary <= 0) && uniquePlayers.length > 0) {
-    const maxSal = 12000;
-    const minSal = 6000;
-    const step = uniquePlayers.length > 1 ? (maxSal - minSal) / (uniquePlayers.length - 1) : 0;
-    uniquePlayers.forEach((p, i) => {
-      p.salary = Math.round((maxSal - step * i) / 100) * 100;
-    });
-    console.log(`[DK] GOLF: Assigned estimated salaries ($${minSal}-$${maxSal}) to ${uniquePlayers.length} players (DK salaries not yet published)`);
+  // DK lists golf fields days before salaries are published. Building lineups on
+  // made-up salaries produces lineups that can't be entered, so skip the slate
+  // until real salaries exist (the hourly seed will pick it up then).
+  if (sport === "GOLF" && uniquePlayers.length > 0 && uniquePlayers.every(p => !p.salary || p.salary <= 0)) {
+    console.log(`[DK] GOLF: ${uniquePlayers.length} players but DK salaries not yet published; skipping slate until they are`);
+    return null;
   }
 
   const validPlayers = uniquePlayers.filter(p => p.salary && p.salary > 0 && p.position);
@@ -611,9 +618,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
   const games = new Map<number, { away: string; home: string; time: string; date: string }>();
   for (const p of uniquePlayers) {
     if (p.competition && !games.has(p.competition.competitionId)) {
-      const parts = p.competition.name.split(" @ ");
-      const away = parts[0]?.trim() || "";
-      const home = parts[1]?.trim() || "";
+      const { away, home } = splitCompetitionName(p.competition.name);
       const time = formatGameTime(p.competition.startTime);
       const gameUtc = parseEasternTime(p.competition.startTime);
       const dateFmt = new Intl.DateTimeFormat("en-US", {
@@ -647,9 +652,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
         opponent = "";
         gameInfo = withCompetitionTimestamp(`${p.competition.name} @ ${time}`, p.competition.startTime);
       } else {
-        const parts = p.competition.name.split(" @ ");
-        const away = parts[0]?.trim() || "";
-        const home = parts[1]?.trim() || "";
+        const { away, home } = splitCompetitionName(p.competition.name);
         opponent = p.teamAbbreviation === home ? away : home;
         gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
       }
@@ -871,14 +874,9 @@ export async function fetchDKSlateByDraftGroup(
       });
     }
 
-    if (sport === "GOLF" && uniquePlayers.every(p => !p.salary || p.salary <= 0) && uniquePlayers.length > 0) {
-      const maxSal = 12000;
-      const minSal = 6000;
-      const step = uniquePlayers.length > 1 ? (maxSal - minSal) / (uniquePlayers.length - 1) : 0;
-      uniquePlayers.forEach((p, i) => {
-        p.salary = Math.round((maxSal - step * i) / 100) * 100;
-      });
-      console.log(`[DK] GOLF: Assigned estimated salaries ($${minSal}-$${maxSal}) to ${uniquePlayers.length} players (alt slate DG ${draftGroupId})`);
+    if (sport === "GOLF" && uniquePlayers.length > 0 && uniquePlayers.every(p => !p.salary || p.salary <= 0)) {
+      console.log(`[DK] GOLF: alt slate DG ${draftGroupId} has no published salaries yet; skipping`);
+      return null;
     }
 
     const validPlayers = uniquePlayers.filter(p => p.salary && p.salary > 0 && p.position);
@@ -889,9 +887,7 @@ export async function fetchDKSlateByDraftGroup(
     const games = new Map<number, { away: string; home: string; time: string; date: string }>();
     for (const p of uniquePlayers) {
       if (p.competition && !games.has(p.competition.competitionId)) {
-        const parts = p.competition.name.split(" @ ");
-        const away = parts[0]?.trim() || "";
-        const home = parts[1]?.trim() || "";
+        const { away, home } = splitCompetitionName(p.competition.name);
         const time = formatGameTime(p.competition.startTime);
         const gameUtc = parseEasternTime(p.competition.startTime);
         const dateFmt = new Intl.DateTimeFormat("en-US", {
@@ -942,12 +938,15 @@ export async function fetchDKSlateByDraftGroup(
       let gameInfo = `${p.teamAbbreviation} TBD`;
 
       if (p.competition) {
-        const parts = p.competition.name.split(" @ ");
-        const away = parts[0]?.trim() || "";
-        const home = parts[1]?.trim() || "";
         const time = formatGameTime(p.competition.startTime);
-        opponent = p.teamAbbreviation === home ? away : home;
-        gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
+        if (sport === "GOLF") {
+          opponent = "";
+          gameInfo = withCompetitionTimestamp(`${p.competition.name} @ ${time}`, p.competition.startTime);
+        } else {
+          const { away, home } = splitCompetitionName(p.competition.name);
+          opponent = p.teamAbbreviation === home ? away : home;
+          gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
+        }
       }
 
       const dkPos = mapDKPosition(sport, p.position);

@@ -83,7 +83,7 @@ export default function Support() {
       </div>
       <p className="text-slate-400 text-sm mb-8">
         Billing problem, broken page, weird projection — tell us and we'll fix it. Prefer email?{" "}
-        <a href="mailto:support@elitelineupai.com" className="text-emerald-400 hover:underline">support@elitelineupai.com</a>
+        <a href="mailto:support@elitelineup.com" className="text-emerald-400 hover:underline">support@elitelineup.com</a>
       </p>
 
       <form onSubmit={handleSubmit} className="space-y-5">

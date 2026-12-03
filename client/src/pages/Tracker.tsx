@@ -425,7 +425,7 @@ export default function Tracker() {
             className="h-10 rounded-md bg-slate-950 border border-border px-3 text-sm text-white"
             aria-label="Sport"
           >
-            {["NBA", "NFL", "GOLF", "MLB", "NHL", "OTHER"].map(s => <option key={s} value={s}>{s}</option>)}
+            {["NBA", "NFL", "NHL", "GOLF", "SOCCER", "MLB", "OTHER"].map(s => <option key={s} value={s}>{s}</option>)}
           </select>
           <Input placeholder="Contest" value={manual.name} onChange={e => setManual({ ...manual, name: e.target.value })} className="md:col-span-2" />
           <Input placeholder="Entry fee" inputMode="decimal" value={manual.fee} onChange={e => setManual({ ...manual, fee: e.target.value })} />

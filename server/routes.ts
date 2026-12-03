@@ -27,7 +27,7 @@ function isLoggedIn(req: Request): boolean {
   return !!getSessionUserId(req);
 }
 
-import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, proOptimizationConstraintSchema, insertPrizePicksEntrySchema } from "@shared/schema";
+import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, type Alert, proOptimizationConstraintSchema, insertPrizePicksEntrySchema } from "@shared/schema";
 import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
 import { fetchAllPropsForSport, type ParsedProp } from "./odds-api";
 import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
@@ -48,6 +48,7 @@ import { findContrarianPlays } from "./contrarian-plays";
 import { fetchStartingLineups, getStartingLineupsData, clearLineupsCache } from "./lineups-ingest";
 import { projectionAccuracyRouter } from "./projection-accuracy-route";
 import { registerRevenueRoutes, sportScopeViolation } from "./revenue";
+import { APP_URL, injuryAlertEmail, isEmailConfigured, sendEmail } from "./email";
 import { isSportPlanSport } from "@shared/plans";
 import { deactivateExpiredSlates, getLatestGameStart } from "./slate-lifecycle";
 import { solveWithBudget, validatedIntegralResult, remainingSolverTime, yieldToEventLoop, type SolverBudget } from "./solver-guard";
@@ -3596,9 +3597,8 @@ export async function registerRoutes(
 
     try {
       const { createCheckoutSession } = await import("./stripe");
-      const protocol = req.headers["x-forwarded-proto"] || "https";
-      const host = req.headers.host;
-      const baseUrl = `${protocol}://${host}`;
+      // Always send Stripe back to the canonical domain, not whatever host the request used.
+      const baseUrl = APP_URL;
 
       const url = await createCheckoutSession(
         userId,
@@ -3659,9 +3659,8 @@ export async function registerRoutes(
 
     try {
       const { createDraftHubCheckoutSession } = await import("./stripe");
-      const protocol = req.headers["x-forwarded-proto"] || "https";
-      const host = req.headers.host;
-      const baseUrl = `${protocol}://${host}`;
+      // Always send Stripe back to the canonical domain, not whatever host the request used.
+      const baseUrl = APP_URL;
 
       const url = await createDraftHubCheckoutSession(
         userId,
@@ -3682,9 +3681,7 @@ export async function registerRoutes(
 
     try {
       const { createPortalSession } = await import("./stripe");
-      const protocol = req.headers["x-forwarded-proto"] || "https";
-      const host = req.headers.host;
-      const returnUrl = `${protocol}://${host}/pricing`;
+      const returnUrl = `${APP_URL}/pricing`;
 
       const dbUser = await storage.getUser(userId);
       const email = dbUser?.email || "";
@@ -4809,6 +4806,7 @@ export async function registerRoutes(
     MLB: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/news",
     NFL: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news",
     GOLF: "https://site.api.espn.com/apis/site/v2/sports/golf/pga/news",
+    SOCCER: "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/news",
   };
 
   const newsCache = new Map<string, { data: any; fetchedAt: number }>();
@@ -7609,6 +7607,9 @@ function nflTournamentScore(player: Player, ownership: number | undefined): numb
   return projection + ceilingBonus - ownershipPenalty;
 }
 
+const DK_NHL_MIN_TEAMS = 3;
+const MAX_SLOT_REPAIR_ATTEMPTS = 6;
+
 export function solveLineup(
   pool: Player[],
   constraints: OptimizationConstraints & {
@@ -7898,7 +7899,43 @@ export function solveLineup(
       for (const pv of playerVars) {
         model.variables[pv][linkName] = 1;
       }
+      // The link above only stops players being picked from a game whose
+      // indicator is off. This one stops an indicator counting toward
+      // minGames unless at least one player from that game is picked, so the
+      // two-game rule is enforced by the solver itself (the post-solve retry
+      // below remains as a safety net).
+      const usedName = `gameused_${gi}`;
+      model.constraints[usedName] = { max: 0 };
+      model.variables[indicatorName][usedName] = 1;
+      for (const pv of playerVars) {
+        model.variables[pv][usedName] = -1;
+      }
       gi++;
+    }
+  }
+
+  // DraftKings NHL Classic: lineups must use players from at least 3 different teams.
+  if (sport.toUpperCase() === "NHL" && platform === "draftkings") {
+    const teamMap = new Map<string, string[]>();
+    for (const p of availablePool) {
+      const variableName = `p${p.id}`;
+      const team = String(p.team || "").trim().toUpperCase();
+      if (!team || !model.variables[variableName]) continue;
+      if (!teamMap.has(team)) teamMap.set(team, []);
+      teamMap.get(team)!.push(variableName);
+    }
+    if (teamMap.size >= DK_NHL_MIN_TEAMS) {
+      model.constraints.minTeams = { min: DK_NHL_MIN_TEAMS };
+      let ti = 0;
+      for (const playerVars of Array.from(teamMap.values())) {
+        const indicatorName = `team_${ti}`;
+        model.variables[indicatorName] = { minTeams: 1, [`bound_${indicatorName}`]: 1, [`teamused_${ti}`]: 1 };
+        model.ints[indicatorName] = 1;
+        model.constraints[`bound_${indicatorName}`] = { max: 1 };
+        model.constraints[`teamused_${ti}`] = { max: 0 };
+        for (const pv of playerVars) model.variables[pv][`teamused_${ti}`] = -1;
+        ti++;
+      }
     }
   }
 
@@ -8007,8 +8044,48 @@ export function solveLineup(
     }
   }
 
-  const slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
-  const assignedCount = Object.values(slotAssignment).filter(Boolean).length;
+  // Players with dual eligibility (e.g. NBA SG/SF, NHL C/W, soccer M/F) count
+  // toward several position totals in the LP, so the best LP answer can be a
+  // set of players that can't actually fill every DraftKings slot. When that
+  // happens, forbid that exact set and re-solve instead of failing the request.
+  let slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
+  let assignedCount = Object.values(slotAssignment).filter(Boolean).length;
+  if (assignedCount < config.rosterSize) {
+    const cutModel = JSON.parse(JSON.stringify(model));
+    // One shared deadline for all repair solves so retries can't stack up.
+    const repairDeadline = solverBudget?.deadline ?? Date.now() + (solverBudget?.timeoutMs ?? 2_000);
+    for (let attempt = 0; attempt < MAX_SLOT_REPAIR_ATTEMPTS && assignedCount < config.rosterSize; attempt++) {
+      const cutName = `nogood_${attempt}`;
+      cutModel.constraints[cutName] = { max: config.rosterSize - 1 };
+      for (const p of selectedPlayers) {
+        const v = cutModel.variables[`p${p.id}`];
+        if (v) v[cutName] = 1;
+      }
+      // Hold the game spread found above on every repair solve.
+      if (gameKeys.length >= 2) {
+        for (const [gameKey, playerVars] of Array.from(gameMap.entries())) {
+          const capName = `repair_cap_game_${gameKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
+          if (cutModel.constraints[capName]) continue;
+          cutModel.constraints[capName] = { max: config.rosterSize - 1 };
+          for (const pv of playerVars) if (cutModel.variables[pv]) cutModel.variables[pv][capName] = 1;
+        }
+      }
+      const repairBudget: SolverBudget = { ...(solverBudget ?? {}), deadline: repairDeadline };
+      if (remainingSolverTime(repairBudget) <= 0) break;
+      const guardedRepair = solveWithBudget(cutModel, repairBudget);
+      const repairResult = validatedIntegralResult(guardedRepair.result, cutModel);
+      solveTimedOut = solveTimedOut || guardedRepair.timedOut;
+      if (!repairResult) break;
+      const repairIds = Object.keys(repairResult)
+        .filter(k => /^p\d+$/.test(k) && repairResult[k] > 0.5)
+        .map(k => Number(k.substring(1)));
+      const repairPlayers = availablePool.filter(p => repairIds.includes(p.id));
+      if (repairPlayers.length !== config.rosterSize) break;
+      selectedPlayers = repairPlayers;
+      slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
+      assignedCount = Object.values(slotAssignment).filter(Boolean).length;
+    }
+  }
   if (assignedCount < config.rosterSize) {
     return { error: "Could not assign all players to valid roster positions. Try adjusting your player pool.", lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
   }
@@ -8622,12 +8699,59 @@ export async function refreshPlayerStatuses() {
   return totalUpdated;
 }
 
+async function sendInjuryAlertEmails(emailByUser: Map<string, Alert[]>): Promise<void> {
+  if (emailByUser.size === 0 || !isEmailConfigured()) return;
+  for (const [userId, userAlerts] of Array.from(emailByUser.entries())) {
+    try {
+      const user = await storage.getUser(userId);
+      if (!user?.email) continue;
+      const prefs = await storage.getNotificationPreferences(userId);
+      // Table defaults are email on + injury alerts on, so a missing row means opted in.
+      if (prefs && (!prefs.emailEnabled || !prefs.injuryAlerts)) continue;
+      // Email alerts are a Sharpshooter+ feature (see notificationPreferences in /api/content-access).
+      const sub = await storage.getSubscription(userId);
+      const hasPass = !!(sub?.passExpiresAt && new Date(sub.passExpiresAt).getTime() > Date.now());
+      const paid = user.isAdmin || sub?.tier === "star" || sub?.tier === "pro" || hasPass;
+      if (!paid) continue;
+
+      // One email per player even if they're in several of the user's lineups.
+      const seen = new Set<string>();
+      const unique = userAlerts.filter((a) => {
+        const key = `${a.playerId}:${a.title}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const result = await sendEmail({
+        to: user.email,
+        ...injuryAlertEmail(unique.map((a) => ({ title: a.title, message: a.message, sport: a.sport }))),
+        tags: [{ name: "type", value: "injury_alert" }],
+      });
+      for (const a of userAlerts) {
+        await storage.createAlertDelivery({
+          alertId: a.id,
+          userId,
+          channel: "email",
+          status: result.ok ? "sent" : "failed",
+          externalId: result.id ?? null,
+          errorMessage: result.ok ? null : (result.error ?? null),
+        });
+      }
+    } catch (err) {
+      console.error(`[alerts] Injury email failed for user ${userId}:`, err);
+    }
+  }
+}
+
 export async function checkInjuryAlerts() {
   const allActiveLineups = await storage.getAllActiveLineups();
   if (allActiveLineups.length === 0) return;
 
   const slateCache = new Map<number, Slate>();
   const playerCache = new Map<number, Player[]>();
+  // Status refreshes run often; skip alerts already raised for the same lineup/player/status.
+  const existingAlertKeys = await storage.getAlertKeysForLineups(allActiveLineups.map((l) => l.id));
+  const emailByUser = new Map<string, Alert[]>();
 
   for (const lineup of allActiveLineups) {
     if (!slateCache.has(lineup.slateId)) {
@@ -8666,36 +8790,26 @@ export async function checkInjuryAlerts() {
       });
     }
 
-    if (newAlerts.length > 0) {
-      await storage.bulkCreateAlerts(newAlerts);
+    const freshAlerts = newAlerts.filter((a) => !existingAlertKeys.has(`${a.lineupId}:${a.playerId}:${a.title}`));
+    if (freshAlerts.length > 0) {
+      const created = await storage.bulkCreateAlerts(freshAlerts);
+      for (const a of created) existingAlertKeys.add(`${a.lineupId}:${a.playerId}:${a.title}`);
+      // Only email for players who could cost the user points (Out/Doubtful)
+      // and only before the slate locks.
+      if (slate.startTime && new Date(slate.startTime).getTime() > Date.now()) {
+        const emailable = created.filter((a) => a.severity === "critical" || a.severity === "warning");
+        if (emailable.length > 0) {
+          const list = emailByUser.get(lineup.userId) ?? [];
+          list.push(...emailable);
+          emailByUser.set(lineup.userId, list);
+        }
+      }
     }
   }
 
-  app.post("/api/admin/cleanup-review-lineups", async (req, res) => {
-    if (!isLoggedIn(req)) return res.sendStatus(401);
-    const userId = getSessionUserId(req)!;
-    const dbUser = await storage.getUser(userId);
-    if (!dbUser?.isAdmin) return res.sendStatus(403);
-
-    const { sport, hoursOld = 2 } = req.body;
-    if (!sport) return res.status(400).json({ error: "sport is required" });
-
-    const cutoff = new Date(Date.now() - hoursOld * 60 * 60 * 1000);
-    const toDelete = await db.select({ id: lineups.id }).from(lineups)
-      .where(
-        and(
-          eq(lineups.status, "review"),
-          eq(lineups.sport, sport),
-          lt(lineups.reviewedAt, cutoff)
-        )
-      );
-
-    let deleted = 0;
-    for (const row of toDelete) {
-      await storage.deleteLineup(row.id);
-      deleted++;
-    }
-
-    res.json({ deleted, sport, hoursOld });
-  });
+  await sendInjuryAlertEmails(emailByUser);
+  // Note: an "/api/admin/cleanup-review-lineups" handler used to sit here. It
+  // referenced an undefined `app`, so this function threw a ReferenceError on
+  // every run and that route was never registered. Removed, since review
+  // lineups are kept for history anyway.
 }

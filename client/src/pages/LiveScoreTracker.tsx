@@ -375,7 +375,7 @@ export default function LiveScoreTracker() {
   const { user } = useAuth();
 
   // Default to the first active sport.
-  const defaultSport = ACTIVE_SPORTS.includes("SOCCER") ? "SOCCER" : ACTIVE_SPORTS[0] ?? "MLB";
+  const defaultSport = ACTIVE_SPORTS[0] ?? "NBA";
   const [selectedSport, setSelectedSport] = useState<string>(defaultSport);
 
   // ── Scoreboard query (public, no auth needed, refetch every 30s)

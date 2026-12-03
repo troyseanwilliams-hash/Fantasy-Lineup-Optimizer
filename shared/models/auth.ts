@@ -79,3 +79,21 @@ export type User = typeof users.$inferSelect;
  * -- This prunes expired sessions every 15 minutes automatically.
  * ============================================================
  */
+
+// One-time password reset tokens. Only a SHA-256 hash of the token is stored;
+// the raw token exists only in the emailed link. Expires after 1 hour.
+// Created at startup with CREATE TABLE IF NOT EXISTS (server/password-reset.ts),
+// so `npm run db:push` is not required, but it is declared here so drizzle
+// keeps it.
+export const passwordResetTokens = pgTable(
+  "password_reset_tokens",
+  {
+    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at").notNull(),
+    usedAt: timestamp("used_at"),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (table) => [index("IDX_password_reset_user").on(table.userId)]
+);

@@ -1,3 +1,4 @@
+import { APP_URL } from "./email";
 import type { Express, Request, Response } from "express";
 import { randomBytes, randomUUID } from "crypto";
 import { z } from "zod";
@@ -178,8 +179,7 @@ export function registerRevenueRoutes(app: Express, deps: RevenueDeps): void {
     if (!user) return res.status(404).json({ message: "User not found" });
     try {
       const { createPassCheckoutSession } = await import("./stripe");
-      const protocol = req.headers["x-forwarded-proto"] || "https";
-      const baseUrl = `${protocol}://${req.headers.host}`;
+      const baseUrl = APP_URL;
       const url = await createPassCheckoutSession(
         userId,
         user.email || "",

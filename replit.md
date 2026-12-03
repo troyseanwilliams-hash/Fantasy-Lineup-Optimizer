@@ -14,8 +14,24 @@ EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on Dr
 - `signup_events` table records signup attempts/errors/duplicates, login errors, checkout started/completed (see `server/funnel.ts`).
 - `GET /api/admin/funnel?days=` + "User Funnel" panel in Admin: failed signups, signed-up-but-unpaid users, abandoned checkouts, raw event feed.
 
-### Season state (July 2026)
-- ACTIVE: MLB, NFL, GOLF. OFF_SEASON: SOCCER, NHL. COMING_SOON: NBA. Draft SZN banner on Home funnels to /nfl-draft.
+### Season state (Dec 2026)
+- ACTIVE: NBA, NFL, NHL, GOLF. COMING_SOON: SOCCER (in season, waiting on a real projection source). OFF_SEASON: MLB. Draft Hub hidden (`FEATURE_VISIBILITY.draftHub = false`).
+- DraftKings only for customers (`FANDUEL_ENABLED = false`, Yahoo removed).
+
+### Email (Resend, Dec 2026)
+- `server/email.ts` sends through Resend's REST API from `EliteLineup AI <noreply@elitelineup.com>`. No npm package needed.
+- Secrets: `RESEND_API_KEY` (required to send), optional `EMAIL_FROM`, `EMAIL_REPLY_TO`, `APP_URL` (defaults to https://elitelineup.com). Without the key, emails are logged and skipped.
+- Sends: password reset (`server/password-reset.ts`, `/forgot-password` and `/reset-password` pages, 1-hour single-use hashed tokens in `password_reset_tokens`, created at startup), welcome email on signup, purchase confirmation from the Stripe webhook, and injury alert emails (Out/Doubtful, before lock, Sharpshooter+ users with email + injury alerts on; logged in `alert_deliveries`).
+- All Stripe success/cancel/portal URLs use `APP_URL`, never the request host.
+
+### Admin bootstrap
+- No credentials in code. To create the first admin, set `ADMIN_SEED_EMAIL` and `ADMIN_SEED_PASSWORD` in Secrets, restart once, then delete them. An existing account is only promoted to admin; its password is never overwritten.
+
+### DraftKings classic optimizer rules (solveLineup)
+- Min 2 games is enforced in the LP. DK NHL requires players from 3+ teams (`DK_NHL_MIN_TEAMS`).
+- If the LP picks players that can't fill every DK slot (dual-position double counting in NBA, NHL, soccer), that set is cut and the LP re-solves (up to `MAX_SLOT_REPAIR_ATTEMPTS`).
+- Golf slates without published DK salaries are skipped. Salaries are never estimated.
+- Tests: `npx tsx --test tests/dk-classic-sports.test.ts`.
 
 ## User Preferences
 
@@ -37,8 +53,8 @@ Preferred communication style: Simple, everyday language.
 - **Injury Handling**: Live injury statuses from DraftKings API, adjusting player projections or exclusions. Yahoo-specific statuses are normalized.
 - **Confirmed Starter Boost**: 5% projection boost for DraftKings confirmed starters.
 - **Data Source**: DraftKings public API is the primary system of record for player and slate data. All DK slates (main + alternates) are loaded daily for each active sport with full player pools and boost scoring. FanDuel and Yahoo load main slates only.
-- **Active Sports (Season-Aware)**: Sports nav is driven by three lists in `shared/platform-config.ts`. `ACTIVE_SPORTS` (SOCCER, MLB, GOLF) are in-season and fully available. `COMING_SOON_SPORTS` (NFL, NBA) are off-season but shown in nav with a "Fall 2026" badge; NFL links to a preview-mode `/nfl-mme` MME Optimizer page. `OFF_SEASON_SPORTS` (NHL) are hidden from nav and disabled in the frontend. Backend seeding/ingest still loads NFL/NHL data for continuity, but only `ACTIVE_SPORTS` surface as fully-available frontend selectors. Primary focus is Soccer and Baseball.
-- **Soccer is off-season**: Soccer is currently hidden from active product surfaces. World Cup-specific promotions, feeds, and builders are disabled.
+- **Active Sports (Season-Aware)**: Sports nav is driven by three lists in `shared/platform-config.ts`. `ACTIVE_SPORTS` are in-season and fully available. `COMING_SOON_SPORTS` are shown in nav with the badge from `COMING_SOON_LABELS`. `OFF_SEASON_SPORTS` are hidden from nav; MLB is also blocked server-side by the `/api` middleware. Backend ingest loads DK data for all six sports regardless. See "Season state" above for the current lists.
+- **Soccer is Coming Soon**: shown in nav but not selectable. World Cup-specific promotions, feeds, and builders are disabled (`WORLD_CUP_ENABLED = false`).
 - **Timezone Handling**: DraftKings times are processed as Eastern Time, stored as UTC.
 - **Golf News Hub**: Combines ESPN news with PGA Tour scoreboard data.
 - **Boost Engine**: Data-driven scoring using player history, trends, salary movement, floor/ceiling projections, momentum, team environment, and sport-specific stacking. Boost multiplier: `boostScore * 0.008` capped at ±8%. Boosts are computed for all DK slates (main + alternates) and main slates on other platforms. Includes actual-performance anchor: when a player's recency-weighted actual average (0.85 decay, last 10 games) significantly trails their projection, positive boosts are dampened (<70% of proj → 30% of boost, <85% → 55%, <95% → 75%). Requires ≥3 actual data points to activate.

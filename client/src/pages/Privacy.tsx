@@ -120,14 +120,14 @@ export default function Privacy() {
               <li><span className="text-white font-medium">Objection:</span> Object to the processing of your personal data for marketing purposes.</li>
             </ul>
             <p className="mt-3">
-              To exercise any of these rights, please contact us at privacy@elitelineupai.com. We will respond to your request within 30 days.
+              To exercise any of these rights, please contact us at privacy@elitelineup.com. We will respond to your request within 30 days.
             </p>
           </section>
 
           <section>
             <h2 className="text-2xl font-semibold text-white mb-4">8. Children's Privacy</h2>
             <p>
-              EliteLineup AI is not intended for use by individuals under the age of 18. We do not knowingly collect personal information from minors. If we become aware that we have collected data from a user under 18, we will take steps to delete that information promptly. If you are a parent or guardian and believe your child has provided us with personal information, please contact us at privacy@elitelineupai.com.
+              EliteLineup AI is not intended for use by individuals under the age of 18. We do not knowingly collect personal information from minors. If we become aware that we have collected data from a user under 18, we will take steps to delete that information promptly. If you are a parent or guardian and believe your child has provided us with personal information, please contact us at privacy@elitelineup.com.
             </p>
           </section>
 
@@ -144,8 +144,8 @@ export default function Privacy() {
               If you have any questions, concerns, or requests regarding this Privacy Policy or our data practices, please contact us:
             </p>
             <ul className="space-y-2 pl-4">
-              <li><span className="text-white font-medium">Email:</span> privacy@elitelineupai.com</li>
-              <li><span className="text-white font-medium">Support:</span> support@elitelineupai.com</li>
+              <li><span className="text-white font-medium">Email:</span> privacy@elitelineup.com</li>
+              <li><span className="text-white font-medium">Support:</span> support@elitelineup.com</li>
             </ul>
           </section>
         </div>

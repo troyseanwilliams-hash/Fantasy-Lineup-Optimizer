@@ -1,7 +1,7 @@
 // Site-wide "Coming Soon" gate. Pure helpers so the rule is testable and shared by client + server.
 
-/** Paths a gated visitor may still open: sign-in (so admins/subscribers can get in) and legal pages. */
-export const COMING_SOON_OPEN_PATHS = ["/login", "/terms", "/privacy"] as const;
+/** Paths a gated visitor may still open: sign-in and password reset (so admins/subscribers can get in) and legal pages. */
+export const COMING_SOON_OPEN_PATHS = ["/login", "/forgot-password", "/reset-password", "/terms", "/privacy"] as const;
 
 export function isOpenPath(path: string): boolean {
   return COMING_SOON_OPEN_PATHS.some((p) => path === p || path.startsWith(p + "/"));

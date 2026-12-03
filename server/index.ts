@@ -268,35 +268,36 @@ async function generatePerformanceSnapshots() {
 }
 
 async function seedDefaultUser() {
-  const email = "troy.sean.williams@gmail.com";
-  const hashedPassword = await bcrypt.hash("Bubba@666", 10);
+  // Admin bootstrap credentials come only from Replit Secrets. Nothing is
+  // hardcoded here because this repository is public. Set ADMIN_SEED_EMAIL and
+  // ADMIN_SEED_PASSWORD once to create the first admin, then delete them.
+  const email = process.env.ADMIN_SEED_EMAIL?.trim().toLowerCase();
+  const password = process.env.ADMIN_SEED_PASSWORD;
+  if (!email || !password) return;
   const [existing] = await db.select().from(users).where(eq(users.email, email));
   if (existing) {
-    if (!existing.password) {
-      await db.update(users).set({
-        password: hashedPassword,
-        onboardingComplete: true,
-        isAdmin: true,
-        updatedAt: new Date(),
-      }).where(eq(users.id, existing.id));
-      console.log(`[seed] Updated password for existing user: ${email}`);
+    // Never overwrite an existing account's password from the seed.
+    if (!existing.isAdmin) {
+      await db.update(users).set({ isAdmin: true, updatedAt: new Date() }).where(eq(users.id, existing.id));
+      console.log(`[seed] Granted admin to existing user: ${email}`);
     }
-  } else {
-    const [user] = await db.insert(users).values({
-      email,
-      password: hashedPassword,
-      firstName: "Troy",
-      lastName: "Williams",
-      onboardingComplete: true,
-      isAdmin: true,
-    }).returning();
-    await db.insert(subscriptions).values({
-      userId: user.id,
-      tier: "pro",
-      status: "active",
-    }).onConflictDoNothing();
-    console.log(`[seed] Created default user: ${email}`);
+    return;
   }
+  const hashedPassword = await bcrypt.hash(password, 10);
+  const [user] = await db.insert(users).values({
+    email,
+    password: hashedPassword,
+    firstName: "Admin",
+    lastName: "",
+    onboardingComplete: true,
+    isAdmin: true,
+  }).returning();
+  await db.insert(subscriptions).values({
+    userId: user.id,
+    tier: "pro",
+    status: "active",
+  }).onConflictDoNothing();
+  console.log(`[seed] Created admin user from ADMIN_SEED_EMAIL: ${email}`);
 }
 
 const app = express();

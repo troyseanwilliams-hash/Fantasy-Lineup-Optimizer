@@ -14,7 +14,7 @@ import {
   DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import { Zap, Archive, LogOut, ShieldAlert, Crown, TrendingUp, ChevronDown, Dribbble, Activity, Target, Newspaper, LayoutGrid, Bell, Lock, Sparkles, AlertTriangle, Info, XCircle, CreditCard, Trophy, Flag, Layers, Menu, X, Users, Settings2, BarChart3, Award, Swords, Circle, Shield, GitBranch, Wallet, Repeat } from "lucide-react";
-import { ACTIVE_SPORTS, COMING_SOON_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
+import { ACTIVE_SPORTS, COMING_SOON_LABELS, COMING_SOON_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
 import type { Slate } from "@shared/schema";
 import { LogoBanner } from "@/components/Logo";
 
@@ -271,7 +271,7 @@ export function Header() {
                             <Icon className={`w-3.5 h-3.5 ${meta.color}`} />
                           </div>
                           <span className="text-xs font-black text-slate-500 uppercase tracking-wider">{sport}</span>
-                          <span className="ml-auto text-[9px] font-black text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full uppercase tracking-wider">{sport === "NFL" ? "Kickoff Sept" : "Fall 2026"}</span>
+                          <span className="ml-auto text-[9px] font-black text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full uppercase tracking-wider">{COMING_SOON_LABELS[sport] ?? "Coming Soon"}</span>
                         </DropdownMenuLabel>
                         {sport === "NFL" && (
                           <>

@@ -1303,7 +1303,7 @@ function NFLFallTeaser() {
 }
 
 function LandingTopPlays() {
-  const [activeSport, setActiveSport] = useState(ACTIVE_SPORTS[0] || "SOCCER");
+  const [activeSport, setActiveSport] = useState(ACTIVE_SPORTS[0] || "NBA");
   const { data, isLoading } = useQuery<LandingResponse>({
     queryKey: ["/api/landing-data"],
     refetchInterval: 300000,

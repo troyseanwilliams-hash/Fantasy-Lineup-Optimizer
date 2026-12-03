@@ -138,7 +138,7 @@ export default function Terms() {
               If you have any questions about these Terms of Service, please contact us at:
             </p>
             <p className="mt-3 text-emerald-400" data-testid="text-terms-contact-email">
-              support@elitelineupai.com
+              support@elitelineup.com
             </p>
           </section>
         </div>

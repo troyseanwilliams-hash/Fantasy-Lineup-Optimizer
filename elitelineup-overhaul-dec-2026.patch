@@ -1,0 +1,1573 @@
+diff --git a/client/src/App.tsx b/client/src/App.tsx
+index a567b02..1214c11 100644
+--- a/client/src/App.tsx
++++ b/client/src/App.tsx
+@@ -9,6 +9,7 @@ import { Loader2 } from "lucide-react";
+ 
+ import Home from "@/pages/Home";
+ import Login from "@/pages/Login";
++import { ForgotPassword, ResetPassword } from "@/pages/PasswordReset";
+ import Optimizer from "@/pages/Optimizer";
+ import ProOptimizer from "@/pages/ProOptimizer";
+ import SavedLineups from "@/pages/SavedLineups";
+@@ -83,6 +84,8 @@ function Router() {
+         <Switch>
+           <Route path="/" component={Home} />
+           <Route path="/login" component={Login} />
++          <Route path="/forgot-password" component={ForgotPassword} />
++          <Route path="/reset-password" component={ResetPassword} />
+           <Route path="/onboarding" component={Onboarding} />
+           <Route path="/optimizer/:id" component={Optimizer} />
+           <Route path="/optimizer-pro/:id" component={ProOptimizer} />
+diff --git a/client/src/components/Footer.tsx b/client/src/components/Footer.tsx
+index f08378e..bca94e7 100644
+--- a/client/src/components/Footer.tsx
++++ b/client/src/components/Footer.tsx
+@@ -15,12 +15,12 @@ export function Footer() {
+               Empowering DFS players and sports bettors with AI-driven insights and real-time data analysis for smarter decisions.
+             </p>
+             <a
+-              href="mailto:support@elitelineupai.com"
++              href="mailto:support@elitelineup.com"
+               className="inline-flex items-center gap-2 text-volt-400 hover:text-volt-300 text-sm font-semibold transition-colors"
+               data-testid="footer-support-email"
+             >
+               <Mail className="w-4 h-4" />
+-              support@elitelineupai.com
++              support@elitelineup.com
+             </a>
+           </div>
+           <div>
+@@ -42,7 +42,7 @@ export function Footer() {
+           </div>
+         </div>
+         <div className="border-t border-border pt-8 flex flex-col md:flex-row justify-between items-center text-slate-400 text-sm">
+-          <p data-testid="footer-copyright">&copy; 2026 EliteLineup AI. All rights reserved.</p>
++          <p data-testid="footer-copyright">&copy; {new Date().getFullYear()} EliteLineup AI. All rights reserved.</p>
+           <div className="flex space-x-6 mt-4 md:mt-0">
+             <a href="#" className="hover:text-white" data-testid="footer-link-twitter">Twitter</a>
+             <a href="#" className="hover:text-white" data-testid="footer-link-discord">Discord</a>
+diff --git a/client/src/components/Header.tsx b/client/src/components/Header.tsx
+index c413b5b..21fed11 100644
+--- a/client/src/components/Header.tsx
++++ b/client/src/components/Header.tsx
+@@ -14,7 +14,7 @@ import {
+   DropdownMenuLabel,
+ } from "@/components/ui/dropdown-menu";
+ import { Zap, Archive, LogOut, ShieldAlert, Crown, TrendingUp, ChevronDown, Dribbble, Activity, Target, Newspaper, LayoutGrid, Bell, Lock, Sparkles, AlertTriangle, Info, XCircle, CreditCard, Trophy, Flag, Layers, Menu, X, Users, Settings2, BarChart3, Award, Swords, Circle, Shield, GitBranch, Wallet, Repeat } from "lucide-react";
+-import { ACTIVE_SPORTS, COMING_SOON_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
++import { ACTIVE_SPORTS, COMING_SOON_LABELS, COMING_SOON_SPORTS, FEATURE_VISIBILITY } from "@shared/platform-config";
+ import type { Slate } from "@shared/schema";
+ import { LogoBanner } from "@/components/Logo";
+ 
+@@ -271,7 +271,7 @@ export function Header() {
+                             <Icon className={`w-3.5 h-3.5 ${meta.color}`} />
+                           </div>
+                           <span className="text-xs font-black text-slate-500 uppercase tracking-wider">{sport}</span>
+-                          <span className="ml-auto text-[9px] font-black text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full uppercase tracking-wider">{sport === "NFL" ? "Kickoff Sept" : "Fall 2026"}</span>
++                          <span className="ml-auto text-[9px] font-black text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full uppercase tracking-wider">{COMING_SOON_LABELS[sport] ?? "Coming Soon"}</span>
+                         </DropdownMenuLabel>
+                         {sport === "NFL" && (
+                           <>
+diff --git a/client/src/pages/About.tsx b/client/src/pages/About.tsx
+index 1c2aedb..f077202 100644
+--- a/client/src/pages/About.tsx
++++ b/client/src/pages/About.tsx
+@@ -185,12 +185,12 @@ export default function About() {
+             Have a question, suggestion, or need help with your account? Our team is ready to assist you. Reach out and we'll get back to you as soon as possible.
+           </p>
+           <a
+-            href="mailto:support@elitelineupai.com"
++            href="mailto:support@elitelineup.com"
+             className="inline-flex items-center gap-2 text-emerald-400 hover:text-emerald-300 font-bold transition-colors"
+             data-testid="link-support-email"
+           >
+             <Mail className="w-4 h-4" />
+-            support@elitelineupai.com
++            support@elitelineup.com
+           </a>
+         </Card>
+       </section>
+diff --git a/client/src/pages/Home.tsx b/client/src/pages/Home.tsx
+index c1109bf..7ad345e 100644
+--- a/client/src/pages/Home.tsx
++++ b/client/src/pages/Home.tsx
+@@ -1303,7 +1303,7 @@ function NFLFallTeaser() {
+ }
+ 
+ function LandingTopPlays() {
+-  const [activeSport, setActiveSport] = useState(ACTIVE_SPORTS[0] || "SOCCER");
++  const [activeSport, setActiveSport] = useState(ACTIVE_SPORTS[0] || "NBA");
+   const { data, isLoading } = useQuery<LandingResponse>({
+     queryKey: ["/api/landing-data"],
+     refetchInterval: 300000,
+diff --git a/client/src/pages/LiveScoreTracker.tsx b/client/src/pages/LiveScoreTracker.tsx
+index abf7ad3..35ff788 100644
+--- a/client/src/pages/LiveScoreTracker.tsx
++++ b/client/src/pages/LiveScoreTracker.tsx
+@@ -375,7 +375,7 @@ export default function LiveScoreTracker() {
+   const { user } = useAuth();
+ 
+   // Default to the first active sport.
+-  const defaultSport = ACTIVE_SPORTS.includes("SOCCER") ? "SOCCER" : ACTIVE_SPORTS[0] ?? "MLB";
++  const defaultSport = ACTIVE_SPORTS[0] ?? "NBA";
+   const [selectedSport, setSelectedSport] = useState<string>(defaultSport);
+ 
+   // ── Scoreboard query (public, no auth needed, refetch every 30s)
+diff --git a/client/src/pages/Login.tsx b/client/src/pages/Login.tsx
+index bc78029..e9ca90b 100644
+--- a/client/src/pages/Login.tsx
++++ b/client/src/pages/Login.tsx
+@@ -1,5 +1,5 @@
+ import { useState } from "react";
+-import { useLocation } from "wouter";
++import { Link, useLocation } from "wouter";
+ import { useMutation, useQueryClient } from "@tanstack/react-query";
+ import { Button } from "@/components/ui/button";
+ import { Input } from "@/components/ui/input";
+@@ -249,6 +249,17 @@ export default function Login() {
+                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                   </button>
+                 </div>
++                {!isRegister && (
++                  <div className="mt-2 text-right">
++                    <Link
++                      href="/forgot-password"
++                      className="text-xs text-emerald-400 hover:text-emerald-300 font-semibold"
++                      data-testid="link-forgot-password"
++                    >
++                      Forgot password?
++                    </Link>
++                  </div>
++                )}
+               </div>
+ 
+               {isRegister && (
+diff --git a/client/src/pages/PasswordReset.tsx b/client/src/pages/PasswordReset.tsx
+new file mode 100644
+index 0000000..ed65666
+--- /dev/null
++++ b/client/src/pages/PasswordReset.tsx
+@@ -0,0 +1,231 @@
++import { useMemo, useState } from "react";
++import { Link, useLocation } from "wouter";
++import { useMutation, useQueryClient } from "@tanstack/react-query";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { Label } from "@/components/ui/label";
++import { usePageMeta } from "@/hooks/use-page-meta";
++import { Eye, EyeOff, KeyRound, Loader2, MailCheck } from "lucide-react";
++import { LogoBanner } from "@/components/Logo";
++
++const inputClass =
++  "mt-1 bg-slate-800/60 border-slate-700 text-white placeholder:text-slate-500 focus:border-emerald-500 focus:ring-emerald-500/20";
++
++async function postJson(url: string, body: unknown): Promise<{ message: string }> {
++  const res = await fetch(url, {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    credentials: "include",
++    body: JSON.stringify(body),
++  });
++  const data = await res.json().catch(() => ({}));
++  if (!res.ok) throw new Error(data?.message || "Something went wrong. Please try again.");
++  return data;
++}
++
++function Shell({ children }: { children: React.ReactNode }) {
++  return (
++    <div className="min-h-[70vh] flex items-center justify-center px-4 py-10">
++      <div className="w-full max-w-md">
++        <div className="flex justify-center mb-6">
++          <LogoBanner height={56} />
++        </div>
++        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 shadow-2xl">{children}</div>
++        <p className="text-center text-sm text-slate-400 mt-5">
++          Remembered it?{" "}
++          <Link href="/login" className="text-emerald-400 hover:text-emerald-300 font-semibold">
++            Back to sign in
++          </Link>
++        </p>
++      </div>
++    </div>
++  );
++}
++
++export function ForgotPassword() {
++  usePageMeta({
++    title: "Forgot Password",
++    description: "Reset the password for your EliteLineup AI account.",
++    path: "/forgot-password",
++  });
++  const [email, setEmail] = useState("");
++  const mutation = useMutation({
++    mutationFn: () => postJson("/api/auth/forgot-password", { email: email.trim().toLowerCase() }),
++  });
++
++  if (mutation.isSuccess) {
++    return (
++      <Shell>
++        <div className="text-center space-y-3" data-testid="forgot-password-sent">
++          <MailCheck className="w-10 h-10 text-emerald-400 mx-auto" />
++          <h1 className="text-xl font-black text-white">Check your email</h1>
++          <p className="text-slate-400 text-sm">{mutation.data?.message}</p>
++        </div>
++      </Shell>
++    );
++  }
++
++  return (
++    <Shell>
++      <form
++        className="space-y-4"
++        onSubmit={(e) => {
++          e.preventDefault();
++          if (email.trim()) mutation.mutate();
++        }}
++      >
++        <div>
++          <h1 className="text-xl font-black text-white">Forgot your password?</h1>
++          <p className="text-slate-400 text-sm mt-1">Enter your account email and we'll send you a link to choose a new one.</p>
++        </div>
++        <div>
++          <Label htmlFor="email" className="text-slate-300 text-sm font-medium">Email Address</Label>
++          <Input
++            id="email"
++            type="email"
++            autoComplete="email"
++            value={email}
++            onChange={(e) => setEmail(e.target.value)}
++            placeholder="you@example.com"
++            className={inputClass}
++            data-testid="input-forgot-email"
++          />
++        </div>
++        {mutation.isError && (
++          <p className="text-sm text-red-400" role="alert">{(mutation.error as Error).message}</p>
++        )}
++        <Button
++          type="submit"
++          disabled={mutation.isPending || !email.trim()}
++          className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold h-11 rounded-lg"
++          data-testid="btn-send-reset"
++        >
++          {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <KeyRound className="w-4 h-4 mr-2" />}
++          {mutation.isPending ? "Sending..." : "Send reset link"}
++        </Button>
++      </form>
++    </Shell>
++  );
++}
++
++export function ResetPassword() {
++  usePageMeta({
++    title: "Choose a New Password",
++    description: "Choose a new password for your EliteLineup AI account.",
++    path: "/reset-password",
++  });
++  const [, setLocation] = useLocation();
++  const queryClient = useQueryClient();
++  const token = useMemo(() => new URLSearchParams(window.location.search).get("token") || "", []);
++  const [password, setPassword] = useState("");
++  const [confirm, setConfirm] = useState("");
++  const [show, setShow] = useState(false);
++  const [localError, setLocalError] = useState("");
++
++  const mutation = useMutation({
++    mutationFn: () => postJson("/api/auth/reset-password", { token, password }),
++    onSuccess: () => {
++      queryClient.invalidateQueries();
++      setTimeout(() => setLocation("/"), 1500);
++    },
++  });
++
++  if (!token) {
++    return (
++      <Shell>
++        <div className="text-center space-y-3">
++          <h1 className="text-xl font-black text-white">This link isn't complete</h1>
++          <p className="text-slate-400 text-sm">Open the link from your email again, or request a new one.</p>
++          <Link href="/forgot-password" className="text-emerald-400 hover:text-emerald-300 font-semibold text-sm">
++            Request a new link
++          </Link>
++        </div>
++      </Shell>
++    );
++  }
++
++  if (mutation.isSuccess) {
++    return (
++      <Shell>
++        <div className="text-center space-y-3" data-testid="reset-password-done">
++          <MailCheck className="w-10 h-10 text-emerald-400 mx-auto" />
++          <h1 className="text-xl font-black text-white">Password updated</h1>
++          <p className="text-slate-400 text-sm">You're signed in. Taking you to the home page...</p>
++        </div>
++      </Shell>
++    );
++  }
++
++  return (
++    <Shell>
++      <form
++        className="space-y-4"
++        onSubmit={(e) => {
++          e.preventDefault();
++          setLocalError("");
++          if (password.length < 8) return setLocalError("Password must be at least 8 characters.");
++          if (password !== confirm) return setLocalError("The two passwords don't match.");
++          mutation.mutate();
++        }}
++      >
++        <div>
++          <h1 className="text-xl font-black text-white">Choose a new password</h1>
++          <p className="text-slate-400 text-sm mt-1">At least 8 characters.</p>
++        </div>
++        <div>
++          <Label htmlFor="new-password" className="text-slate-300 text-sm font-medium">New password</Label>
++          <div className="relative">
++            <Input
++              id="new-password"
++              type={show ? "text" : "password"}
++              autoComplete="new-password"
++              value={password}
++              onChange={(e) => setPassword(e.target.value)}
++              className={`${inputClass} pr-10`}
++              data-testid="input-new-password"
++            />
++            <button
++              type="button"
++              onClick={() => setShow(!show)}
++              className="absolute right-3 top-1/2 -translate-y-1/2 mt-0.5 text-slate-400 hover:text-slate-300"
++              aria-label={show ? "Hide password" : "Show password"}
++            >
++              {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
++            </button>
++          </div>
++        </div>
++        <div>
++          <Label htmlFor="confirm-password" className="text-slate-300 text-sm font-medium">Confirm new password</Label>
++          <Input
++            id="confirm-password"
++            type={show ? "text" : "password"}
++            autoComplete="new-password"
++            value={confirm}
++            onChange={(e) => setConfirm(e.target.value)}
++            className={inputClass}
++            data-testid="input-confirm-password"
++          />
++        </div>
++        {(localError || mutation.isError) && (
++          <p className="text-sm text-red-400" role="alert">
++            {localError || (mutation.error as Error).message}
++          </p>
++        )}
++        {mutation.isError && (
++          <Link href="/forgot-password" className="block text-sm text-emerald-400 hover:text-emerald-300 font-semibold">
++            Request a new link
++          </Link>
++        )}
++        <Button
++          type="submit"
++          disabled={mutation.isPending}
++          className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold h-11 rounded-lg"
++          data-testid="btn-reset-password"
++        >
++          {mutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <KeyRound className="w-4 h-4 mr-2" />}
++          {mutation.isPending ? "Saving..." : "Save new password"}
++        </Button>
++      </form>
++    </Shell>
++  );
++}
+diff --git a/client/src/pages/Pricing.tsx b/client/src/pages/Pricing.tsx
+index fd6bea7..592c904 100644
+--- a/client/src/pages/Pricing.tsx
++++ b/client/src/pages/Pricing.tsx
+@@ -766,7 +766,7 @@ function ReferralCard() {
+   const { toast } = useToast();
+   const { data } = useQuery<{ code: string; pending: number; rewarded: number }>({ queryKey: ["/api/referral"] });
+   if (!data) return null;
+-  const link = `${window.location.origin}/?ref=${data.code}`;
++  const link = `https://elitelineup.com/?ref=${data.code}`;
+   return (
+     <Card className="bg-[#0F1A2E] border-amber-500/20 p-6 mt-6" data-testid="referral-card">
+       <div className="flex flex-col md:flex-row md:items-center gap-5">
+diff --git a/client/src/pages/Privacy.tsx b/client/src/pages/Privacy.tsx
+index 38fc4ab..4c49460 100644
+--- a/client/src/pages/Privacy.tsx
++++ b/client/src/pages/Privacy.tsx
+@@ -120,14 +120,14 @@ export default function Privacy() {
+               <li><span className="text-white font-medium">Objection:</span> Object to the processing of your personal data for marketing purposes.</li>
+             </ul>
+             <p className="mt-3">
+-              To exercise any of these rights, please contact us at privacy@elitelineupai.com. We will respond to your request within 30 days.
++              To exercise any of these rights, please contact us at privacy@elitelineup.com. We will respond to your request within 30 days.
+             </p>
+           </section>
+ 
+           <section>
+             <h2 className="text-2xl font-semibold text-white mb-4">8. Children's Privacy</h2>
+             <p>
+-              EliteLineup AI is not intended for use by individuals under the age of 18. We do not knowingly collect personal information from minors. If we become aware that we have collected data from a user under 18, we will take steps to delete that information promptly. If you are a parent or guardian and believe your child has provided us with personal information, please contact us at privacy@elitelineupai.com.
++              EliteLineup AI is not intended for use by individuals under the age of 18. We do not knowingly collect personal information from minors. If we become aware that we have collected data from a user under 18, we will take steps to delete that information promptly. If you are a parent or guardian and believe your child has provided us with personal information, please contact us at privacy@elitelineup.com.
+             </p>
+           </section>
+ 
+@@ -144,8 +144,8 @@ export default function Privacy() {
+               If you have any questions, concerns, or requests regarding this Privacy Policy or our data practices, please contact us:
+             </p>
+             <ul className="space-y-2 pl-4">
+-              <li><span className="text-white font-medium">Email:</span> privacy@elitelineupai.com</li>
+-              <li><span className="text-white font-medium">Support:</span> support@elitelineupai.com</li>
++              <li><span className="text-white font-medium">Email:</span> privacy@elitelineup.com</li>
++              <li><span className="text-white font-medium">Support:</span> support@elitelineup.com</li>
+             </ul>
+           </section>
+         </div>
+diff --git a/client/src/pages/Support.tsx b/client/src/pages/Support.tsx
+index 2f32fd5..9a234fd 100644
+--- a/client/src/pages/Support.tsx
++++ b/client/src/pages/Support.tsx
+@@ -83,7 +83,7 @@ export default function Support() {
+       </div>
+       <p className="text-slate-400 text-sm mb-8">
+         Billing problem, broken page, weird projection — tell us and we'll fix it. Prefer email?{" "}
+-        <a href="mailto:support@elitelineupai.com" className="text-emerald-400 hover:underline">support@elitelineupai.com</a>
++        <a href="mailto:support@elitelineup.com" className="text-emerald-400 hover:underline">support@elitelineup.com</a>
+       </p>
+ 
+       <form onSubmit={handleSubmit} className="space-y-5">
+diff --git a/client/src/pages/Terms.tsx b/client/src/pages/Terms.tsx
+index c8fda2c..76306b3 100644
+--- a/client/src/pages/Terms.tsx
++++ b/client/src/pages/Terms.tsx
+@@ -138,7 +138,7 @@ export default function Terms() {
+               If you have any questions about these Terms of Service, please contact us at:
+             </p>
+             <p className="mt-3 text-emerald-400" data-testid="text-terms-contact-email">
+-              support@elitelineupai.com
++              support@elitelineup.com
+             </p>
+           </section>
+         </div>
+diff --git a/client/src/pages/Tracker.tsx b/client/src/pages/Tracker.tsx
+index 538a5b8..a6db9e7 100644
+--- a/client/src/pages/Tracker.tsx
++++ b/client/src/pages/Tracker.tsx
+@@ -425,7 +425,7 @@ export default function Tracker() {
+             className="h-10 rounded-md bg-slate-950 border border-border px-3 text-sm text-white"
+             aria-label="Sport"
+           >
+-            {["NBA", "NFL", "GOLF", "MLB", "NHL", "OTHER"].map(s => <option key={s} value={s}>{s}</option>)}
++            {["NBA", "NFL", "NHL", "GOLF", "SOCCER", "MLB", "OTHER"].map(s => <option key={s} value={s}>{s}</option>)}
+           </select>
+           <Input placeholder="Contest" value={manual.name} onChange={e => setManual({ ...manual, name: e.target.value })} className="md:col-span-2" />
+           <Input placeholder="Entry fee" inputMode="decimal" value={manual.fee} onChange={e => setManual({ ...manual, fee: e.target.value })} />
+diff --git a/replit.md b/replit.md
+index 6443ffe..61f8d4d 100644
+--- a/replit.md
++++ b/replit.md
+@@ -14,8 +14,24 @@ EliteLineup AI is a web application for Daily Fantasy Sports (DFS) players on Dr
+ - `signup_events` table records signup attempts/errors/duplicates, login errors, checkout started/completed (see `server/funnel.ts`).
+ - `GET /api/admin/funnel?days=` + "User Funnel" panel in Admin: failed signups, signed-up-but-unpaid users, abandoned checkouts, raw event feed.
+ 
+-### Season state (July 2026)
+-- ACTIVE: MLB, NFL, GOLF. OFF_SEASON: SOCCER, NHL. COMING_SOON: NBA. Draft SZN banner on Home funnels to /nfl-draft.
++### Season state (Dec 2026)
++- ACTIVE: NBA, NFL, NHL, GOLF. COMING_SOON: SOCCER (in season, waiting on a real projection source). OFF_SEASON: MLB. Draft Hub hidden (`FEATURE_VISIBILITY.draftHub = false`).
++- DraftKings only for customers (`FANDUEL_ENABLED = false`, Yahoo removed).
++
++### Email (Resend, Dec 2026)
++- `server/email.ts` sends through Resend's REST API from `EliteLineup AI <noreply@elitelineup.com>`. No npm package needed.
++- Secrets: `RESEND_API_KEY` (required to send), optional `EMAIL_FROM`, `EMAIL_REPLY_TO`, `APP_URL` (defaults to https://elitelineup.com). Without the key, emails are logged and skipped.
++- Sends: password reset (`server/password-reset.ts`, `/forgot-password` and `/reset-password` pages, 1-hour single-use hashed tokens in `password_reset_tokens`, created at startup), welcome email on signup, purchase confirmation from the Stripe webhook, and injury alert emails (Out/Doubtful, before lock, Sharpshooter+ users with email + injury alerts on; logged in `alert_deliveries`).
++- All Stripe success/cancel/portal URLs use `APP_URL`, never the request host.
++
++### Admin bootstrap
++- No credentials in code. To create the first admin, set `ADMIN_SEED_EMAIL` and `ADMIN_SEED_PASSWORD` in Secrets, restart once, then delete them. An existing account is only promoted to admin; its password is never overwritten.
++
++### DraftKings classic optimizer rules (solveLineup)
++- Min 2 games is enforced in the LP. DK NHL requires players from 3+ teams (`DK_NHL_MIN_TEAMS`).
++- If the LP picks players that can't fill every DK slot (dual-position double counting in NBA, NHL, soccer), that set is cut and the LP re-solves (up to `MAX_SLOT_REPAIR_ATTEMPTS`).
++- Golf slates without published DK salaries are skipped. Salaries are never estimated.
++- Tests: `npx tsx --test tests/dk-classic-sports.test.ts`.
+ 
+ ## User Preferences
+ 
+@@ -37,8 +53,8 @@ Preferred communication style: Simple, everyday language.
+ - **Injury Handling**: Live injury statuses from DraftKings API, adjusting player projections or exclusions. Yahoo-specific statuses are normalized.
+ - **Confirmed Starter Boost**: 5% projection boost for DraftKings confirmed starters.
+ - **Data Source**: DraftKings public API is the primary system of record for player and slate data. All DK slates (main + alternates) are loaded daily for each active sport with full player pools and boost scoring. FanDuel and Yahoo load main slates only.
+-- **Active Sports (Season-Aware)**: Sports nav is driven by three lists in `shared/platform-config.ts`. `ACTIVE_SPORTS` (SOCCER, MLB, GOLF) are in-season and fully available. `COMING_SOON_SPORTS` (NFL, NBA) are off-season but shown in nav with a "Fall 2026" badge; NFL links to a preview-mode `/nfl-mme` MME Optimizer page. `OFF_SEASON_SPORTS` (NHL) are hidden from nav and disabled in the frontend. Backend seeding/ingest still loads NFL/NHL data for continuity, but only `ACTIVE_SPORTS` surface as fully-available frontend selectors. Primary focus is Soccer and Baseball.
+-- **Soccer is off-season**: Soccer is currently hidden from active product surfaces. World Cup-specific promotions, feeds, and builders are disabled.
++- **Active Sports (Season-Aware)**: Sports nav is driven by three lists in `shared/platform-config.ts`. `ACTIVE_SPORTS` are in-season and fully available. `COMING_SOON_SPORTS` are shown in nav with the badge from `COMING_SOON_LABELS`. `OFF_SEASON_SPORTS` are hidden from nav; MLB is also blocked server-side by the `/api` middleware. Backend ingest loads DK data for all six sports regardless. See "Season state" above for the current lists.
++- **Soccer is Coming Soon**: shown in nav but not selectable. World Cup-specific promotions, feeds, and builders are disabled (`WORLD_CUP_ENABLED = false`).
+ - **Timezone Handling**: DraftKings times are processed as Eastern Time, stored as UTC.
+ - **Golf News Hub**: Combines ESPN news with PGA Tour scoreboard data.
+ - **Boost Engine**: Data-driven scoring using player history, trends, salary movement, floor/ceiling projections, momentum, team environment, and sport-specific stacking. Boost multiplier: `boostScore * 0.008` capped at ±8%. Boosts are computed for all DK slates (main + alternates) and main slates on other platforms. Includes actual-performance anchor: when a player's recency-weighted actual average (0.85 decay, last 10 games) significantly trails their projection, positive boosts are dampened (<70% of proj → 30% of boost, <85% → 55%, <95% → 75%). Requires ≥3 actual data points to activate.
+diff --git a/server/balldontlie.ts b/server/balldontlie.ts
+index 078c3f1..9005a8c 100644
+--- a/server/balldontlie.ts
++++ b/server/balldontlie.ts
+@@ -484,6 +484,15 @@ function formatGameTime(etTimeStr: string): string {
+   }
+ }
+ 
++// DK names most competitions "AWAY @ HOME"; soccer is sometimes "HOME vs AWAY".
++function splitCompetitionName(name: string): { away: string; home: string } {
++  const at = name.split(" @ ");
++  if (at.length === 2) return { away: at[0].trim(), home: at[1].trim() };
++  const vs = name.split(/\s+(?:vs\.?|v)\s+/i);
++  if (vs.length === 2) return { away: vs[1].trim(), home: vs[0].trim() };
++  return { away: at[0]?.trim() || "", home: at[1]?.trim() || "" };
++}
++
+ // Keep the exact provider timestamp in the existing gameInfo column.  The
+ // displayed ET time is not enough to distinguish a Monday game in a Sun-Mon
+ // slate from a Sunday game at the same clock time.
+@@ -590,14 +599,12 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
+     return true;
+   });
+ 
+-  if (sport === "GOLF" && uniquePlayers.every(p => !p.salary || p.salary <= 0) && uniquePlayers.length > 0) {
+-    const maxSal = 12000;
+-    const minSal = 6000;
+-    const step = uniquePlayers.length > 1 ? (maxSal - minSal) / (uniquePlayers.length - 1) : 0;
+-    uniquePlayers.forEach((p, i) => {
+-      p.salary = Math.round((maxSal - step * i) / 100) * 100;
+-    });
+-    console.log(`[DK] GOLF: Assigned estimated salaries ($${minSal}-$${maxSal}) to ${uniquePlayers.length} players (DK salaries not yet published)`);
++  // DK lists golf fields days before salaries are published. Building lineups on
++  // made-up salaries produces lineups that can't be entered, so skip the slate
++  // until real salaries exist (the hourly seed will pick it up then).
++  if (sport === "GOLF" && uniquePlayers.length > 0 && uniquePlayers.every(p => !p.salary || p.salary <= 0)) {
++    console.log(`[DK] GOLF: ${uniquePlayers.length} players but DK salaries not yet published; skipping slate until they are`);
++    return null;
+   }
+ 
+   const validPlayers = uniquePlayers.filter(p => p.salary && p.salary > 0 && p.position);
+@@ -611,9 +618,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
+   const games = new Map<number, { away: string; home: string; time: string; date: string }>();
+   for (const p of uniquePlayers) {
+     if (p.competition && !games.has(p.competition.competitionId)) {
+-      const parts = p.competition.name.split(" @ ");
+-      const away = parts[0]?.trim() || "";
+-      const home = parts[1]?.trim() || "";
++      const { away, home } = splitCompetitionName(p.competition.name);
+       const time = formatGameTime(p.competition.startTime);
+       const gameUtc = parseEasternTime(p.competition.startTime);
+       const dateFmt = new Intl.DateTimeFormat("en-US", {
+@@ -647,9 +652,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
+         opponent = "";
+         gameInfo = withCompetitionTimestamp(`${p.competition.name} @ ${time}`, p.competition.startTime);
+       } else {
+-        const parts = p.competition.name.split(" @ ");
+-        const away = parts[0]?.trim() || "";
+-        const home = parts[1]?.trim() || "";
++        const { away, home } = splitCompetitionName(p.competition.name);
+         opponent = p.teamAbbreviation === home ? away : home;
+         gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
+       }
+@@ -871,14 +874,9 @@ export async function fetchDKSlateByDraftGroup(
+       });
+     }
+ 
+-    if (sport === "GOLF" && uniquePlayers.every(p => !p.salary || p.salary <= 0) && uniquePlayers.length > 0) {
+-      const maxSal = 12000;
+-      const minSal = 6000;
+-      const step = uniquePlayers.length > 1 ? (maxSal - minSal) / (uniquePlayers.length - 1) : 0;
+-      uniquePlayers.forEach((p, i) => {
+-        p.salary = Math.round((maxSal - step * i) / 100) * 100;
+-      });
+-      console.log(`[DK] GOLF: Assigned estimated salaries ($${minSal}-$${maxSal}) to ${uniquePlayers.length} players (alt slate DG ${draftGroupId})`);
++    if (sport === "GOLF" && uniquePlayers.length > 0 && uniquePlayers.every(p => !p.salary || p.salary <= 0)) {
++      console.log(`[DK] GOLF: alt slate DG ${draftGroupId} has no published salaries yet; skipping`);
++      return null;
+     }
+ 
+     const validPlayers = uniquePlayers.filter(p => p.salary && p.salary > 0 && p.position);
+@@ -889,9 +887,7 @@ export async function fetchDKSlateByDraftGroup(
+     const games = new Map<number, { away: string; home: string; time: string; date: string }>();
+     for (const p of uniquePlayers) {
+       if (p.competition && !games.has(p.competition.competitionId)) {
+-        const parts = p.competition.name.split(" @ ");
+-        const away = parts[0]?.trim() || "";
+-        const home = parts[1]?.trim() || "";
++        const { away, home } = splitCompetitionName(p.competition.name);
+         const time = formatGameTime(p.competition.startTime);
+         const gameUtc = parseEasternTime(p.competition.startTime);
+         const dateFmt = new Intl.DateTimeFormat("en-US", {
+@@ -942,12 +938,15 @@ export async function fetchDKSlateByDraftGroup(
+       let gameInfo = `${p.teamAbbreviation} TBD`;
+ 
+       if (p.competition) {
+-        const parts = p.competition.name.split(" @ ");
+-        const away = parts[0]?.trim() || "";
+-        const home = parts[1]?.trim() || "";
+         const time = formatGameTime(p.competition.startTime);
+-        opponent = p.teamAbbreviation === home ? away : home;
+-        gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
++        if (sport === "GOLF") {
++          opponent = "";
++          gameInfo = withCompetitionTimestamp(`${p.competition.name} @ ${time}`, p.competition.startTime);
++        } else {
++          const { away, home } = splitCompetitionName(p.competition.name);
++          opponent = p.teamAbbreviation === home ? away : home;
++          gameInfo = withCompetitionTimestamp(`${away} @ ${home} ${time}`, p.competition.startTime);
++        }
+       }
+ 
+       const dkPos = mapDKPosition(sport, p.position);
+diff --git a/server/email.ts b/server/email.ts
+new file mode 100644
+index 0000000..1fa8b9e
+--- /dev/null
++++ b/server/email.ts
+@@ -0,0 +1,161 @@
++// Transactional email via Resend (https://resend.com), sent from elitelineup.com.
++// Uses Resend's REST API directly so no extra npm package is required.
++//
++// Replit Secrets:
++//   RESEND_API_KEY  - API key from the Resend dashboard (required to send)
++//   EMAIL_FROM      - optional, defaults to "EliteLineup AI <noreply@elitelineup.com>"
++//   EMAIL_REPLY_TO  - optional, defaults to support@elitelineup.com
++//   APP_URL         - optional, defaults to https://elitelineup.com
++//
++// If RESEND_API_KEY is missing, sends are logged and skipped so the app keeps working.
++
++export const APP_URL = (process.env.APP_URL || "https://elitelineup.com").replace(/\/+$/, "");
++const EMAIL_FROM = process.env.EMAIL_FROM || "EliteLineup AI <noreply@elitelineup.com>";
++const EMAIL_REPLY_TO = process.env.EMAIL_REPLY_TO || "support@elitelineup.com";
++
++export interface SendEmailInput {
++  to: string;
++  subject: string;
++  html: string;
++  text: string;
++  tags?: { name: string; value: string }[];
++  /** Resend drops repeat sends with the same key for 24h (guards webhook retries). */
++  idempotencyKey?: string;
++}
++
++export interface SendEmailResult {
++  ok: boolean;
++  id?: string;
++  error?: string;
++  skipped?: boolean;
++}
++
++export function isEmailConfigured(): boolean {
++  return !!process.env.RESEND_API_KEY;
++}
++
++export async function sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
++  const apiKey = process.env.RESEND_API_KEY;
++  if (!apiKey) {
++    console.log(`[email] RESEND_API_KEY not set; skipped "${input.subject}" to ${input.to}`);
++    return { ok: false, skipped: true, error: "RESEND_API_KEY not set" };
++  }
++  try {
++    const res = await fetch("https://api.resend.com/emails", {
++      method: "POST",
++      headers: {
++        Authorization: `Bearer ${apiKey}`,
++        "Content-Type": "application/json",
++        ...(input.idempotencyKey ? { "Idempotency-Key": input.idempotencyKey.slice(0, 256) } : {}),
++      },
++      body: JSON.stringify({
++        from: EMAIL_FROM,
++        to: [input.to],
++        reply_to: EMAIL_REPLY_TO,
++        subject: input.subject,
++        html: input.html,
++        text: input.text,
++        tags: input.tags,
++      }),
++      signal: AbortSignal.timeout(15_000),
++    });
++    const body = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
++    if (!res.ok) {
++      const error = body?.message || `HTTP ${res.status}`;
++      console.error(`[email] Resend rejected "${input.subject}" to ${input.to}: ${error}`);
++      return { ok: false, error };
++    }
++    return { ok: true, id: body.id };
++  } catch (err) {
++    const error = err instanceof Error ? err.message : String(err);
++    console.error(`[email] Failed to send "${input.subject}" to ${input.to}: ${error}`);
++    return { ok: false, error };
++  }
++}
++
++function escapeHtml(value: string): string {
++  return value
++    .replace(/&/g, "&amp;")
++    .replace(/</g, "&lt;")
++    .replace(/>/g, "&gt;")
++    .replace(/"/g, "&quot;")
++    .replace(/'/g, "&#39;");
++}
++
++function layout(title: string, bodyHtml: string, cta?: { label: string; url: string }): string {
++  const button = cta
++    ? `<p style="margin:28px 0"><a href="${escapeHtml(cta.url)}" style="background:#c6f432;color:#0B0F14;font-weight:800;text-decoration:none;padding:14px 22px;border-radius:10px;display:inline-block">${escapeHtml(cta.label)}</a></p>`
++    : "";
++  return `<!doctype html><html><body style="margin:0;background:#0B0F14;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#e2e8f0">
++<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#0B0F14;padding:32px 16px"><tr><td align="center">
++<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#121820;border:1px solid #1e293b;border-radius:16px;padding:32px">
++<tr><td>
++<div style="font-size:20px;font-weight:900;color:#ffffff;margin-bottom:20px">EliteLineup <span style="color:#c6f432">AI</span></div>
++<h1 style="font-size:22px;color:#ffffff;margin:0 0 16px">${escapeHtml(title)}</h1>
++<div style="font-size:15px;line-height:1.6;color:#cbd5e1">${bodyHtml}</div>
++${button}
++<p style="font-size:12px;color:#64748b;margin-top:32px;border-top:1px solid #1e293b;padding-top:16px">EliteLineup AI &middot; <a href="${APP_URL}" style="color:#64748b">elitelineup.com</a><br>Questions? Reply to this email or write to support@elitelineup.com.</p>
++</td></tr></table></td></tr></table></body></html>`;
++}
++
++export function passwordResetEmail(resetUrl: string) {
++  const title = "Reset your password";
++  return {
++    subject: "Reset your EliteLineup password",
++    html: layout(
++      title,
++      `<p>We got a request to reset the password for your EliteLineup account. This link works for 1 hour and can be used once.</p><p>If you didn't ask for this, you can ignore this email and your password stays the same.</p>`,
++      { label: "Choose a new password", url: resetUrl },
++    ),
++    text: `${title}\n\nUse this link within 1 hour to choose a new password:\n${resetUrl}\n\nIf you didn't ask for this, ignore this email.`,
++  };
++}
++
++export function welcomeEmail(firstName: string | null | undefined) {
++  // layout() escapes the title, so don't escape the name here too.
++  const name = firstName?.trim() ? `, ${firstName.trim()}` : "";
++  const url = `${APP_URL}/`;
++  return {
++    subject: "Welcome to EliteLineup AI",
++    html: layout(
++      `Welcome aboard${name}!`,
++      `<p>Your account is ready. Pick a sport, choose a DraftKings slate and build optimized lineups in seconds. When you're happy with them, export the CSV and upload it straight to DraftKings.</p><p>Every paid plan comes with a 7-day free trial if you want the sim tools, AI Scout and more lineups.</p>`,
++      { label: "Build my first lineup", url },
++    ),
++    text: `Welcome to EliteLineup AI!\n\nYour account is ready. Build optimized DraftKings lineups at ${url}\n`,
++  };
++}
++
++export function receiptEmail(opts: { planName: string; amount?: string | null; trial?: boolean }) {
++  const amountLine = opts.amount ? `<p>Amount: <strong>${escapeHtml(opts.amount)}</strong></p>` : "";
++  const trialLine = opts.trial ? `<p>Your 7-day free trial has started. You won't be charged until it ends, and you can cancel any time from your account.</p>` : "";
++  const url = `${APP_URL}/pricing`;
++  return {
++    subject: `Your EliteLineup ${opts.planName} purchase`,
++    html: layout(
++      "Thanks for your purchase",
++      `<p>You're all set with <strong>${escapeHtml(opts.planName)}</strong>.</p>${amountLine}${trialLine}<p>Stripe will email you the official receipt. You can manage billing from the Pricing page.</p>`,
++      { label: "Manage my plan", url },
++    ),
++    text: `Thanks for your purchase: ${opts.planName}${opts.amount ? ` (${opts.amount})` : ""}.${opts.trial ? " Your 7-day free trial has started." : ""}\nManage billing: ${url}`,
++  };
++}
++
++export function injuryAlertEmail(alerts: { title: string; message: string; sport: string }[]) {
++  const items = alerts
++    .map((a) => `<li style="margin-bottom:10px"><strong>${escapeHtml(a.title)}</strong><br>${escapeHtml(a.message)}</li>`)
++    .join("");
++  const url = `${APP_URL}/lineups`;
++  const subject = alerts.length === 1
++    ? `Lineup alert: ${alerts[0].title}`
++    : `Lineup alert: ${alerts.length} player status changes`;
++  return {
++    subject,
++    html: layout(
++      "A player in your lineup changed status",
++      `<ul style="padding-left:18px">${items}</ul><p>Swap them out before lock so you don't start a zero.</p><p style="font-size:12px;color:#64748b">You can turn these emails off in Notification Preferences.</p>`,
++      { label: "Review my lineups", url },
++    ),
++    text: `${alerts.map((a) => `- ${a.title}: ${a.message}`).join("\n")}\n\nReview your lineups: ${url}\nTurn these off in Notification Preferences.`,
++  };
++}
+diff --git a/server/password-reset.ts b/server/password-reset.ts
+new file mode 100644
+index 0000000..ccdd6d8
+--- /dev/null
++++ b/server/password-reset.ts
+@@ -0,0 +1,122 @@
++import crypto from "crypto";
++import bcrypt from "bcryptjs";
++import type { Express } from "express";
++import { and, eq, gt, isNull, sql } from "drizzle-orm";
++import { db } from "./db";
++import { users, passwordResetTokens } from "@shared/models/auth";
++import { isPlausibleEmail, normalizeEmail, rateLimit } from "./auth-guards";
++import { APP_URL, passwordResetEmail, sendEmail } from "./email";
++
++const TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
++const MIN_PASSWORD_LENGTH = 8;
++
++const forgotIpLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20 });
++const forgotEmailLimiter = rateLimit({
++  windowMs: 60 * 60 * 1000,
++  max: 3,
++  key: (req) => `forgot:${normalizeEmail(req.body?.email) || req.ip}`,
++});
++const resetLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20 });
++
++function hashToken(token: string): string {
++  return crypto.createHash("sha256").update(token).digest("hex");
++}
++
++export async function ensurePasswordResetTable(): Promise<void> {
++  await db.execute(sql`
++    CREATE TABLE IF NOT EXISTS password_reset_tokens (
++      id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
++      user_id varchar NOT NULL REFERENCES users(id) ON DELETE CASCADE,
++      token_hash varchar NOT NULL UNIQUE,
++      expires_at timestamp NOT NULL,
++      used_at timestamp,
++      created_at timestamp DEFAULT now()
++    )
++  `);
++  await db.execute(sql`CREATE INDEX IF NOT EXISTS "IDX_password_reset_user" ON password_reset_tokens (user_id)`);
++}
++
++export function registerPasswordResetRoutes(app: Express): void {
++  // Always answers the same way whether or not the email has an account,
++  // so the endpoint can't be used to discover who is registered.
++  app.post("/api/auth/forgot-password", forgotIpLimiter, forgotEmailLimiter, async (req, res) => {
++    const genericReply = {
++      message: "If an account exists for that email, a reset link is on its way. Check your inbox and spam folder.",
++    };
++    try {
++      const email = normalizeEmail(req.body?.email);
++      if (!email || !isPlausibleEmail(email)) {
++        return res.status(400).json({ message: "Please enter a valid email address." });
++      }
++      const [user] = await db.select().from(users).where(eq(users.email, email));
++      if (!user) return res.json(genericReply);
++
++      // Invalidate any earlier unused tokens for this user.
++      await db.update(passwordResetTokens)
++        .set({ usedAt: new Date() })
++        .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
++
++      const token = crypto.randomBytes(32).toString("base64url");
++      await db.insert(passwordResetTokens).values({
++        userId: user.id,
++        tokenHash: hashToken(token),
++        expiresAt: new Date(Date.now() + TOKEN_TTL_MS),
++      });
++
++      const resetUrl = `${APP_URL}/reset-password?token=${encodeURIComponent(token)}`;
++      const mail = passwordResetEmail(resetUrl);
++      // Don't wait on Resend: a slower reply for real accounts would reveal who is registered.
++      void sendEmail({ to: email, ...mail, tags: [{ name: "type", value: "password_reset" }] }).then((result) => {
++        if (!result.ok && !result.skipped) {
++          console.error(`[password-reset] Email send failed for user ${user.id}: ${result.error}`);
++        }
++      });
++      return res.json(genericReply);
++    } catch (error) {
++      console.error("[password-reset] forgot-password error:", error);
++      return res.json(genericReply);
++    }
++  });
++
++  app.post("/api/auth/reset-password", resetLimiter, async (req, res) => {
++    try {
++      const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
++      const password = req.body?.password;
++      if (!token) return res.status(400).json({ message: "This reset link is missing its token. Request a new one." });
++      if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
++        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` });
++      }
++
++      // Claim the token in one statement so it can't be used twice in parallel.
++      const [row] = await db.update(passwordResetTokens)
++        .set({ usedAt: new Date() })
++        .where(and(
++          eq(passwordResetTokens.tokenHash, hashToken(token)),
++          isNull(passwordResetTokens.usedAt),
++          gt(passwordResetTokens.expiresAt, new Date()),
++        ))
++        .returning();
++      if (!row) {
++        return res.status(400).json({ message: "This reset link has expired or was already used. Request a new one." });
++      }
++
++      const hashed = await bcrypt.hash(password, 10);
++      await db.update(users).set({ password: hashed, updatedAt: new Date() }).where(eq(users.id, row.userId));
++      // Kill any other outstanding links for this user.
++      await db.update(passwordResetTokens)
++        .set({ usedAt: new Date() })
++        .where(and(eq(passwordResetTokens.userId, row.userId), isNull(passwordResetTokens.usedAt)));
++
++      // Sign out every other session for this user (sessions store userId in JSON).
++      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${row.userId}`).catch((err) => {
++        console.error("[password-reset] Could not clear old sessions:", err);
++      });
++
++      (req.session as any).userId = row.userId;
++      return res.json({ message: "Your password has been updated." });
++    } catch (error) {
++      console.error("[password-reset] reset-password error:", error);
++      return res.status(500).json({ message: "Couldn't reset your password. Please try again." });
++    }
++  });
++}
+diff --git a/server/replit_integrations/auth/replitAuth.ts b/server/replit_integrations/auth/replitAuth.ts
+index e341a10..6088b1a 100644
+--- a/server/replit_integrations/auth/replitAuth.ts
++++ b/server/replit_integrations/auth/replitAuth.ts
+@@ -6,6 +6,8 @@ import { authStorage } from "./storage";
+ import { recordFunnelEvent } from "../../funnel";
+ import { PUBLIC_SIGNUP_ENABLED } from "@shared/platform-config";
+ import { isPlausibleEmail, normalizeEmail, rateLimit } from "../../auth-guards";
++import { sendEmail, welcomeEmail } from "../../email";
++import { ensurePasswordResetTable, registerPasswordResetRoutes } from "../../password-reset";
+ 
+ const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10 });
+ const loginIpLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
+@@ -42,6 +44,11 @@ export async function setupAuth(app: Express) {
+   app.set("trust proxy", 1);
+   app.use(getSession());
+ 
++  await ensurePasswordResetTable().catch((err) => {
++    console.error("[auth] Could not ensure password_reset_tokens table:", err);
++  });
++  registerPasswordResetRoutes(app);
++
+   app.post("/api/auth/register", registerLimiter, async (req, res) => {
+     if (!PUBLIC_SIGNUP_ENABLED) {
+       return res.status(403).json({ message: "New account registration is temporarily closed." });
+@@ -83,6 +90,8 @@ export async function setupAuth(app: Express) {
+ 
+       (req.session as any).userId = user.id;
+       recordFunnelEvent("signup_success", { email, req });
++      // Transactional welcome email; fire-and-forget so signup never waits on Resend.
++      void sendEmail({ to: email, ...welcomeEmail(user.firstName), tags: [{ name: "type", value: "welcome" }] });
+       const { password: _, ...safeUser } = user;
+       res.json(safeUser);
+     } catch (error) {
+diff --git a/server/revenue.ts b/server/revenue.ts
+index 7b613ec..9e77a06 100644
+--- a/server/revenue.ts
++++ b/server/revenue.ts
+@@ -1,3 +1,4 @@
++import { APP_URL } from "./email";
+ import type { Express, Request, Response } from "express";
+ import { randomBytes, randomUUID } from "crypto";
+ import { z } from "zod";
+@@ -178,8 +179,7 @@ export function registerRevenueRoutes(app: Express, deps: RevenueDeps): void {
+     if (!user) return res.status(404).json({ message: "User not found" });
+     try {
+       const { createPassCheckoutSession } = await import("./stripe");
+-      const protocol = req.headers["x-forwarded-proto"] || "https";
+-      const baseUrl = `${protocol}://${req.headers.host}`;
++      const baseUrl = APP_URL;
+       const url = await createPassCheckoutSession(
+         userId,
+         user.email || "",
+diff --git a/server/routes.ts b/server/routes.ts
+index d8455db..fb1241e 100644
+--- a/server/routes.ts
++++ b/server/routes.ts
+@@ -25,7 +25,7 @@ function isLoggedIn(req: Request): boolean {
+   return !!getSessionUserId(req);
+ }
+ 
+-import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, proOptimizationConstraintSchema, insertPrizePicksEntrySchema } from "@shared/schema";
++import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, type Alert, proOptimizationConstraintSchema, insertPrizePicksEntrySchema } from "@shared/schema";
+ import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
+ import { fetchAllPropsForSport, type ParsedProp } from "./odds-api";
+ import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
+@@ -46,6 +46,7 @@ import { findContrarianPlays } from "./contrarian-plays";
+ import { fetchStartingLineups, getStartingLineupsData, clearLineupsCache } from "./lineups-ingest";
+ import { projectionAccuracyRouter } from "./projection-accuracy-route";
+ import { registerRevenueRoutes, sportScopeViolation } from "./revenue";
++import { APP_URL, injuryAlertEmail, isEmailConfigured, sendEmail } from "./email";
+ import { isSportPlanSport } from "@shared/plans";
+ import { deactivateExpiredSlates, getLatestGameStart } from "./slate-lifecycle";
+ import { solveWithBudget, validatedIntegralResult, remainingSolverTime, yieldToEventLoop, type SolverBudget } from "./solver-guard";
+@@ -3577,9 +3578,8 @@ export async function registerRoutes(
+ 
+     try {
+       const { createCheckoutSession } = await import("./stripe");
+-      const protocol = req.headers["x-forwarded-proto"] || "https";
+-      const host = req.headers.host;
+-      const baseUrl = `${protocol}://${host}`;
++      // Always send Stripe back to the canonical domain, not whatever host the request used.
++      const baseUrl = APP_URL;
+ 
+       const url = await createCheckoutSession(
+         userId,
+@@ -3640,9 +3640,8 @@ export async function registerRoutes(
+ 
+     try {
+       const { createDraftHubCheckoutSession } = await import("./stripe");
+-      const protocol = req.headers["x-forwarded-proto"] || "https";
+-      const host = req.headers.host;
+-      const baseUrl = `${protocol}://${host}`;
++      // Always send Stripe back to the canonical domain, not whatever host the request used.
++      const baseUrl = APP_URL;
+ 
+       const url = await createDraftHubCheckoutSession(
+         userId,
+@@ -3663,9 +3662,7 @@ export async function registerRoutes(
+ 
+     try {
+       const { createPortalSession } = await import("./stripe");
+-      const protocol = req.headers["x-forwarded-proto"] || "https";
+-      const host = req.headers.host;
+-      const returnUrl = `${protocol}://${host}/pricing`;
++      const returnUrl = `${APP_URL}/pricing`;
+ 
+       const dbUser = await storage.getUser(userId);
+       const email = dbUser?.email || "";
+@@ -4790,6 +4787,7 @@ export async function registerRoutes(
+     MLB: "https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/news",
+     NFL: "https://site.api.espn.com/apis/site/v2/sports/football/nfl/news",
+     GOLF: "https://site.api.espn.com/apis/site/v2/sports/golf/pga/news",
++    SOCCER: "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/news",
+   };
+ 
+   const newsCache = new Map<string, { data: any; fetchedAt: number }>();
+@@ -7579,6 +7577,9 @@ function nflTournamentScore(player: Player, ownership: number | undefined): numb
+   return projection + ceilingBonus - ownershipPenalty;
+ }
+ 
++const DK_NHL_MIN_TEAMS = 3;
++const MAX_SLOT_REPAIR_ATTEMPTS = 6;
++
+ export function solveLineup(
+   pool: Player[],
+   constraints: OptimizationConstraints & {
+@@ -7868,10 +7869,46 @@ export function solveLineup(
+       for (const pv of playerVars) {
+         model.variables[pv][linkName] = 1;
+       }
++      // The link above only stops players being picked from a game whose
++      // indicator is off. This one stops an indicator counting toward
++      // minGames unless at least one player from that game is picked, so the
++      // two-game rule is enforced by the solver itself (the post-solve retry
++      // below remains as a safety net).
++      const usedName = `gameused_${gi}`;
++      model.constraints[usedName] = { max: 0 };
++      model.variables[indicatorName][usedName] = 1;
++      for (const pv of playerVars) {
++        model.variables[pv][usedName] = -1;
++      }
+       gi++;
+     }
+   }
+ 
++  // DraftKings NHL Classic: lineups must use players from at least 3 different teams.
++  if (sport.toUpperCase() === "NHL" && platform === "draftkings") {
++    const teamMap = new Map<string, string[]>();
++    for (const p of availablePool) {
++      const variableName = `p${p.id}`;
++      const team = String(p.team || "").trim().toUpperCase();
++      if (!team || !model.variables[variableName]) continue;
++      if (!teamMap.has(team)) teamMap.set(team, []);
++      teamMap.get(team)!.push(variableName);
++    }
++    if (teamMap.size >= DK_NHL_MIN_TEAMS) {
++      model.constraints.minTeams = { min: DK_NHL_MIN_TEAMS };
++      let ti = 0;
++      for (const playerVars of Array.from(teamMap.values())) {
++        const indicatorName = `team_${ti}`;
++        model.variables[indicatorName] = { minTeams: 1, [`bound_${indicatorName}`]: 1, [`teamused_${ti}`]: 1 };
++        model.ints[indicatorName] = 1;
++        model.constraints[`bound_${indicatorName}`] = { max: 1 };
++        model.constraints[`teamused_${ti}`] = { max: 0 };
++        for (const pv of playerVars) model.variables[pv][`teamused_${ti}`] = -1;
++        ti++;
++      }
++    }
++  }
++
+   // Internal Classic joint search reuses the exact roster model rather than
+   // maintaining a second version of salary, FLEX and favorite constraints.
+   if (typeof (constraints as any).captureModel === "function") {
+@@ -7977,8 +8014,48 @@ export function solveLineup(
+     }
+   }
+ 
+-  const slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
+-  const assignedCount = Object.values(slotAssignment).filter(Boolean).length;
++  // Players with dual eligibility (e.g. NBA SG/SF, NHL C/W, soccer M/F) count
++  // toward several position totals in the LP, so the best LP answer can be a
++  // set of players that can't actually fill every DraftKings slot. When that
++  // happens, forbid that exact set and re-solve instead of failing the request.
++  let slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
++  let assignedCount = Object.values(slotAssignment).filter(Boolean).length;
++  if (assignedCount < config.rosterSize) {
++    const cutModel = JSON.parse(JSON.stringify(model));
++    // One shared deadline for all repair solves so retries can't stack up.
++    const repairDeadline = solverBudget?.deadline ?? Date.now() + (solverBudget?.timeoutMs ?? 2_000);
++    for (let attempt = 0; attempt < MAX_SLOT_REPAIR_ATTEMPTS && assignedCount < config.rosterSize; attempt++) {
++      const cutName = `nogood_${attempt}`;
++      cutModel.constraints[cutName] = { max: config.rosterSize - 1 };
++      for (const p of selectedPlayers) {
++        const v = cutModel.variables[`p${p.id}`];
++        if (v) v[cutName] = 1;
++      }
++      // Hold the game spread found above on every repair solve.
++      if (gameKeys.length >= 2) {
++        for (const [gameKey, playerVars] of Array.from(gameMap.entries())) {
++          const capName = `repair_cap_game_${gameKey.replace(/[^a-zA-Z0-9]/g, "_")}`;
++          if (cutModel.constraints[capName]) continue;
++          cutModel.constraints[capName] = { max: config.rosterSize - 1 };
++          for (const pv of playerVars) if (cutModel.variables[pv]) cutModel.variables[pv][capName] = 1;
++        }
++      }
++      const repairBudget: SolverBudget = { ...(solverBudget ?? {}), deadline: repairDeadline };
++      if (remainingSolverTime(repairBudget) <= 0) break;
++      const guardedRepair = solveWithBudget(cutModel, repairBudget);
++      const repairResult = validatedIntegralResult(guardedRepair.result, cutModel);
++      solveTimedOut = solveTimedOut || guardedRepair.timedOut;
++      if (!repairResult) break;
++      const repairIds = Object.keys(repairResult)
++        .filter(k => /^p\d+$/.test(k) && repairResult[k] > 0.5)
++        .map(k => Number(k.substring(1)));
++      const repairPlayers = availablePool.filter(p => repairIds.includes(p.id));
++      if (repairPlayers.length !== config.rosterSize) break;
++      selectedPlayers = repairPlayers;
++      slotAssignment = assignPlayersToSlots(selectedPlayers, config.slots, sport);
++      assignedCount = Object.values(slotAssignment).filter(Boolean).length;
++    }
++  }
+   if (assignedCount < config.rosterSize) {
+     return { error: "Could not assign all players to valid roster positions. Try adjusting your player pool.", lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
+   }
+@@ -8592,12 +8669,59 @@ export async function refreshPlayerStatuses() {
+   return totalUpdated;
+ }
+ 
++async function sendInjuryAlertEmails(emailByUser: Map<string, Alert[]>): Promise<void> {
++  if (emailByUser.size === 0 || !isEmailConfigured()) return;
++  for (const [userId, userAlerts] of Array.from(emailByUser.entries())) {
++    try {
++      const user = await storage.getUser(userId);
++      if (!user?.email) continue;
++      const prefs = await storage.getNotificationPreferences(userId);
++      // Table defaults are email on + injury alerts on, so a missing row means opted in.
++      if (prefs && (!prefs.emailEnabled || !prefs.injuryAlerts)) continue;
++      // Email alerts are a Sharpshooter+ feature (see notificationPreferences in /api/content-access).
++      const sub = await storage.getSubscription(userId);
++      const hasPass = !!(sub?.passExpiresAt && new Date(sub.passExpiresAt).getTime() > Date.now());
++      const paid = user.isAdmin || sub?.tier === "star" || sub?.tier === "pro" || hasPass;
++      if (!paid) continue;
++
++      // One email per player even if they're in several of the user's lineups.
++      const seen = new Set<string>();
++      const unique = userAlerts.filter((a) => {
++        const key = `${a.playerId}:${a.title}`;
++        if (seen.has(key)) return false;
++        seen.add(key);
++        return true;
++      });
++      const result = await sendEmail({
++        to: user.email,
++        ...injuryAlertEmail(unique.map((a) => ({ title: a.title, message: a.message, sport: a.sport }))),
++        tags: [{ name: "type", value: "injury_alert" }],
++      });
++      for (const a of userAlerts) {
++        await storage.createAlertDelivery({
++          alertId: a.id,
++          userId,
++          channel: "email",
++          status: result.ok ? "sent" : "failed",
++          externalId: result.id ?? null,
++          errorMessage: result.ok ? null : (result.error ?? null),
++        });
++      }
++    } catch (err) {
++      console.error(`[alerts] Injury email failed for user ${userId}:`, err);
++    }
++  }
++}
++
+ export async function checkInjuryAlerts() {
+   const allActiveLineups = await storage.getAllActiveLineups();
+   if (allActiveLineups.length === 0) return;
+ 
+   const slateCache = new Map<number, Slate>();
+   const playerCache = new Map<number, Player[]>();
++  // Status refreshes run often; skip alerts already raised for the same lineup/player/status.
++  const existingAlertKeys = await storage.getAlertKeysForLineups(allActiveLineups.map((l) => l.id));
++  const emailByUser = new Map<string, Alert[]>();
+ 
+   for (const lineup of allActiveLineups) {
+     if (!slateCache.has(lineup.slateId)) {
+@@ -8636,36 +8760,26 @@ export async function checkInjuryAlerts() {
+       });
+     }
+ 
+-    if (newAlerts.length > 0) {
+-      await storage.bulkCreateAlerts(newAlerts);
++    const freshAlerts = newAlerts.filter((a) => !existingAlertKeys.has(`${a.lineupId}:${a.playerId}:${a.title}`));
++    if (freshAlerts.length > 0) {
++      const created = await storage.bulkCreateAlerts(freshAlerts);
++      for (const a of created) existingAlertKeys.add(`${a.lineupId}:${a.playerId}:${a.title}`);
++      // Only email for players who could cost the user points (Out/Doubtful)
++      // and only before the slate locks.
++      if (slate.startTime && new Date(slate.startTime).getTime() > Date.now()) {
++        const emailable = created.filter((a) => a.severity === "critical" || a.severity === "warning");
++        if (emailable.length > 0) {
++          const list = emailByUser.get(lineup.userId) ?? [];
++          list.push(...emailable);
++          emailByUser.set(lineup.userId, list);
++        }
++      }
+     }
+   }
+ 
+-  app.post("/api/admin/cleanup-review-lineups", async (req, res) => {
+-    if (!isLoggedIn(req)) return res.sendStatus(401);
+-    const userId = getSessionUserId(req)!;
+-    const dbUser = await storage.getUser(userId);
+-    if (!dbUser?.isAdmin) return res.sendStatus(403);
+-
+-    const { sport, hoursOld = 2 } = req.body;
+-    if (!sport) return res.status(400).json({ error: "sport is required" });
+-
+-    const cutoff = new Date(Date.now() - hoursOld * 60 * 60 * 1000);
+-    const toDelete = await db.select({ id: lineups.id }).from(lineups)
+-      .where(
+-        and(
+-          eq(lineups.status, "review"),
+-          eq(lineups.sport, sport),
+-          lt(lineups.reviewedAt, cutoff)
+-        )
+-      );
+-
+-    let deleted = 0;
+-    for (const row of toDelete) {
+-      await storage.deleteLineup(row.id);
+-      deleted++;
+-    }
+-
+-    res.json({ deleted, sport, hoursOld });
+-  });
++  await sendInjuryAlertEmails(emailByUser);
++  // Note: an "/api/admin/cleanup-review-lineups" handler used to sit here. It
++  // referenced an undefined `app`, so this function threw a ReferenceError on
++  // every run and that route was never registered. Removed, since review
++  // lineups are kept for history anyway.
+ }
+diff --git a/server/storage.ts b/server/storage.ts
+index d0a6aa5..2ca0ebd 100644
+--- a/server/storage.ts
++++ b/server/storage.ts
+@@ -92,6 +92,7 @@ export interface IStorage extends IAuthStorage {
+   getUnreadAlertCount(userId: string): Promise<number>;
+   createAlert(alert: InsertAlert): Promise<Alert>;
+   bulkCreateAlerts(alerts: InsertAlert[]): Promise<Alert[]>;
++  getAlertKeysForLineups(lineupIds: number[]): Promise<Set<string>>;
+   markAlertRead(id: number, userId: string): Promise<void>;
+   markAllAlertsRead(userId: string): Promise<void>;
+ 
+@@ -734,6 +735,15 @@ export class DatabaseStorage implements IStorage {
+     return await db.insert(alerts).values(insertAlerts).returning();
+   }
+ 
++  /** Keys `${lineupId}:${playerId}:${title}` of alerts already raised, used to avoid repeats. */
++  async getAlertKeysForLineups(lineupIds: number[]): Promise<Set<string>> {
++    if (lineupIds.length === 0) return new Set();
++    const rows = await db.select({ lineupId: alerts.lineupId, playerId: alerts.playerId, title: alerts.title })
++      .from(alerts)
++      .where(inArray(alerts.lineupId, lineupIds));
++    return new Set(rows.map((r) => `${r.lineupId}:${r.playerId}:${r.title}`));
++  }
++
+   async markAlertRead(id: number, userId: string): Promise<void> {
+     await db.update(alerts)
+       .set({ isRead: true })
+diff --git a/server/stripe.ts b/server/stripe.ts
+index 2f2f198..a158058 100644
+--- a/server/stripe.ts
++++ b/server/stripe.ts
+@@ -4,6 +4,7 @@ import { recordFunnelEvent } from "./funnel";
+ import { db } from "./db";
+ import { and, eq, gte, sql } from "drizzle-orm";
+ import { referralRedemptions } from "@shared/schema";
++import { receiptEmail, sendEmail } from "./email";
+ import {
+   PASSES,
+   SPORT_PLAN_MONTHLY_CENTS,
+@@ -446,6 +447,38 @@ async function resolveTierFromSubscription(subscription: Stripe.Subscription): P
+   return "free";
+ }
+ 
++function planLabel(tier: string | null | undefined, sportScope?: string | null): string {
++  if (tier === "pro") return "Champion";
++  if (tier === "star") return sportScope ? `Sharpshooter (${sportScope})` : "Sharpshooter";
++  return "EliteLineup";
++}
++
++function formatCents(cents: number | null | undefined, currency?: string | null): string | null {
++  if (cents == null || cents <= 0) return null;
++  const code = (currency || "usd").toUpperCase();
++  try {
++    return new Intl.NumberFormat("en-US", { style: "currency", currency: code }).format(cents / 100);
++  } catch {
++    return `$${(cents / 100).toFixed(2)}`;
++  }
++}
++
++/** Confirmation email after a purchase. Never throws; Stripe still sends its own receipt. */
++async function sendPurchaseEmail(opts: { userId: string; email?: string | null; planName: string; amount?: string | null; trial?: boolean; idempotencyKey: string }): Promise<void> {
++  try {
++    const email = opts.email || (await storage.getUser(opts.userId))?.email;
++    if (!email) return;
++    await sendEmail({
++      to: email,
++      ...receiptEmail({ planName: opts.planName, amount: opts.amount, trial: opts.trial }),
++      tags: [{ name: "type", value: "receipt" }],
++      idempotencyKey: opts.idempotencyKey,
++    });
++  } catch (err) {
++    console.error("[stripe] Purchase email failed:", err);
++  }
++}
++
+ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
+   switch (event.type) {
+     case "checkout.session.completed": {
+@@ -463,6 +496,15 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
+           customerId: typeof session.customer === "string" ? session.customer : null,
+         });
+         console.log(`[stripe] Pass ${session.metadata!.passId} for user ${userId}: ${granted ? "granted" : "skipped"}`);
++        if (granted) {
++          await sendPurchaseEmail({
++            userId,
++            email: session.customer_details?.email ?? session.customer_email,
++            planName: PASSES[session.metadata!.passId as PassId].label,
++            amount: formatCents(session.amount_total, session.currency),
++            idempotencyKey: `receipt:checkout:${session.id}`,
++          });
++        }
+         break;
+       }
+ 
+@@ -481,6 +523,13 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
+           draftAccess: true,
+         });
+         console.log(`[stripe] Draft Hub 2026 purchased: user ${userId}, draftAccess granted until ${accessEnd.toISOString()}`);
++        await sendPurchaseEmail({
++          userId,
++          email: session.customer_details?.email ?? session.customer_email,
++          planName: "Draft Hub",
++          amount: formatCents(session.amount_total, session.currency),
++          idempotencyKey: `receipt:checkout:${session.id}`,
++        });
+         break;
+       }
+ 
+@@ -502,6 +551,36 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
+         sportScope: isSportPlanSport(session.metadata?.sportScope) ? session.metadata!.sportScope : null,
+       });
+       console.log(`[stripe] Checkout completed: user ${userId} upgraded to ${tier}`);
++      await sendPurchaseEmail({
++        userId,
++        email: session.customer_details?.email ?? session.customer_email,
++        planName: planLabel(tier, session.metadata?.sportScope),
++        amount: formatCents(session.amount_total, session.currency),
++        trial: stripeSubscription.status === "trialing",
++        // Same key as the subscription.created/updated paths, so a subscription is emailed once.
++        idempotencyKey: `receipt:subscription:${subscriptionId}`,
++      });
++      break;
++    }
++
++    case "customer.subscription.created": {
++      // In-app trial signups start out "trialing" (never "incomplete"), so the
++      // updated handler below never sees them. Only confirm the purchase here;
++      // access is still granted by the existing updated/checkout handlers.
++      // Requires this event to be enabled on the Stripe webhook endpoint.
++      const subscription = event.data.object as Stripe.Subscription;
++      if (subscription.status !== "trialing" && subscription.status !== "active") break;
++      const userId = await resolveUserId(subscription);
++      if (!userId) break;
++      const tier = await resolveTierFromSubscription(subscription);
++      const item = subscription.items?.data?.[0];
++      await sendPurchaseEmail({
++        userId,
++        planName: planLabel(tier, subscription.metadata?.sportScope),
++        amount: subscription.status === "trialing" ? null : formatCents(item?.price?.unit_amount, item?.price?.currency),
++        trial: subscription.status === "trialing",
++        idempotencyKey: `receipt:subscription:${subscription.id}`,
++      });
+       break;
+     }
+ 
+@@ -526,6 +605,19 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
+           sportScope: isSportPlanSport(subscription.metadata?.sportScope) ? subscription.metadata.sportScope : null,
+         });
+         console.log(`[stripe] Subscription ${subscription.status}: user ${userId}, tier=${tier}`);
++        // In-app (Stripe Elements) signups start "incomplete"; the first move to
++        // active/trialing is the purchase. Checkout-session buys are emailed above.
++        const previousStatus = (event.data as any).previous_attributes?.status;
++        if (previousStatus === "incomplete") {
++          const item = subscription.items?.data?.[0];
++          await sendPurchaseEmail({
++            userId,
++            planName: planLabel(tier, subscription.metadata?.sportScope),
++            amount: subscription.status === "trialing" ? null : formatCents(item?.price?.unit_amount, item?.price?.currency),
++            trial: subscription.status === "trialing",
++            idempotencyKey: `receipt:subscription:${subscription.id}`,
++          });
++        }
+         // The first real payment (trial converting, or no trial) is what earns the referrer a reward.
+         if (subscription.status === "active") await rewardReferralIfDue(userId);
+       } else if (subscription.status === "past_due" || subscription.status === "unpaid") {
+diff --git a/shared/models/auth.ts b/shared/models/auth.ts
+index 9b8d9b4..793d098 100644
+--- a/shared/models/auth.ts
++++ b/shared/models/auth.ts
+@@ -79,3 +79,21 @@ export type User = typeof users.$inferSelect;
+  * -- This prunes expired sessions every 15 minutes automatically.
+  * ============================================================
+  */
++
++// One-time password reset tokens. Only a SHA-256 hash of the token is stored;
++// the raw token exists only in the emailed link. Expires after 1 hour.
++// Created at startup with CREATE TABLE IF NOT EXISTS (server/password-reset.ts),
++// so `npm run db:push` is not required, but it is declared here so drizzle
++// keeps it.
++export const passwordResetTokens = pgTable(
++  "password_reset_tokens",
++  {
++    id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
++    userId: varchar("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
++    tokenHash: varchar("token_hash").notNull().unique(),
++    expiresAt: timestamp("expires_at").notNull(),
++    usedAt: timestamp("used_at"),
++    createdAt: timestamp("created_at").defaultNow(),
++  },
++  (table) => [index("IDX_password_reset_user").on(table.userId)]
++);
+diff --git a/shared/platform-config.ts b/shared/platform-config.ts
+index a00edd2..8974847 100644
+--- a/shared/platform-config.ts
++++ b/shared/platform-config.ts
+@@ -3,14 +3,20 @@ import { type Player } from "./schema";
+ export type Platform = "draftkings" | "fanduel" | "yahoo";
+ export type Sport = "NBA" | "NHL" | "MLB" | "NFL" | "GOLF" | "SOCCER";
+ 
+-// NBA is enabled and featured; retain the other active sports.
++// Season state (Dec 2026): NBA, NFL, NHL and GOLF are live. SOCCER (EPL/UCL)
++// is in season but shown as Coming Soon until it has a real projection source.
++// MLB is off-season (returns for Opening Day, late March).
+ export const SPORT_ORDER: Sport[] = ["NBA", "MLB", "NFL", "GOLF", "SOCCER", "NHL"];
+ /** Sports currently in-season and available for DFS contests */
+ export const ACTIVE_SPORTS: Sport[] = ["NBA", "NFL", "GOLF", "NHL"];
+ /** Sports off-season now but returning soon — shown in nav with a "Coming Soon" badge */
+-export const COMING_SOON_SPORTS: Sport[] = [];
++export const COMING_SOON_SPORTS: Sport[] = ["SOCCER"];
++/** Badge text for COMING_SOON_SPORTS in the nav. Anything not listed shows "Coming Soon". */
++export const COMING_SOON_LABELS: Partial<Record<Sport, string>> = {
++  SOCCER: "Coming Soon",
++};
+ /** Sports fully off-season — hidden from nav and disabled */
+-export const OFF_SEASON_SPORTS: Sport[] = ["MLB", "SOCCER"];
++export const OFF_SEASON_SPORTS: Sport[] = ["MLB"];
+ /** World Cup-specific promotions, pages, and API responses are currently disabled. */
+ export const WORLD_CUP_ENABLED = false;
+ /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
+diff --git a/tests/dk-classic-sports.test.ts b/tests/dk-classic-sports.test.ts
+new file mode 100644
+index 0000000..3eeb901
+--- /dev/null
++++ b/tests/dk-classic-sports.test.ts
+@@ -0,0 +1,90 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { solveLineup } from "../server/routes";
++import { assignPlayersToSlots, getPlatformConfig } from "../shared/platform-config";
++import type { OptimizationConstraints, Player } from "../shared/schema";
++
++// Run with: npx tsx --test tests/dk-classic-sports.test.ts
++
++function player(id: number, position: string, team: string, gameInfo: string, projectedPoints: number, salary = 5_000): Player {
++  return {
++    id,
++    slateId: 1,
++    name: `Fixture ${id}`,
++    position,
++    team,
++    salary,
++    projectedPoints: String(projectedPoints),
++    fppg: String(projectedPoints),
++    opponent: "",
++    gameInfo,
++    injuryStatus: null,
++  } as Player;
++}
++
++const constraints = {
++  slateId: 1,
++  lockedPlayerIds: [],
++  excludedPlayerIds: [],
++  lineupCount: 1,
++  maxSalary: 50_000,
++  deterministicObjective: true,
++} as OptimizationConstraints & { deterministicObjective: boolean };
++
++test("NBA: dual-position players that the LP double-counts are repaired into a valid DK lineup", () => {
++  const g1 = "AAA @ BBB 7:00 PM ET";
++  const g2 = "CCC @ DDD 7:30 PM ET";
++  // The 8 highest projections (3 PG, 2 SG/SF, PF, 2 C) satisfy every LP total
++  // (G>=3, F>=3, ...) but cannot fill the DK F slot, so the solver must re-solve.
++  const pool = [
++    player(1, "PG", "AAA", g1, 60),
++    player(2, "PG", "BBB", g1, 59),
++    player(3, "PG", "CCC", g2, 58),
++    player(4, "SG/SF", "AAA", g1, 57),
++    player(5, "SG/SF", "DDD", g2, 56),
++    player(6, "PF", "BBB", g1, 55),
++    player(7, "C", "CCC", g2, 54),
++    player(8, "C", "DDD", g2, 53),
++    player(9, "SF", "AAA", g1, 20),
++    player(10, "SG", "BBB", g1, 19),
++    player(11, "PF", "DDD", g2, 18),
++  ];
++  const result = solveLineup(pool, constraints, "NBA", "draftkings", undefined, { timeoutMs: 2_000 });
++  assert.ok(!result.error, result.error);
++  assert.equal(result.lineup.length, 8);
++  const config = getPlatformConfig("NBA", "draftkings");
++  const slots = assignPlayersToSlots(result.lineup, config.slots, "NBA");
++  assert.equal(Object.values(slots).filter(Boolean).length, 8, "every DK slot must be filled");
++  assert.ok(result.totalSalary <= 50_000);
++});
++
++test("NHL DraftKings: lineup uses players from at least 3 teams", () => {
++  const g1 = "AAA @ BBB 7:00 PM ET";
++  const g2 = "CCC @ DDD 7:30 PM ET";
++  // AAA and CCC have the best players at every position; without the 3-team
++  // rule the optimizer would build the whole lineup from those two teams.
++  const strong = (id: number, pos: string, team: string, game: string) => player(id, pos, team, game, 30 - id * 0.1);
++  const weak = (id: number, pos: string, team: string, game: string) => player(id, pos, team, game, 5);
++  const pool = [
++    strong(1, "C", "AAA", g1), strong(2, "C", "CCC", g2), strong(3, "C", "AAA", g1),
++    strong(4, "W", "AAA", g1), strong(5, "W", "CCC", g2), strong(6, "W", "AAA", g1), strong(7, "W", "CCC", g2),
++    strong(8, "D", "AAA", g1), strong(9, "D", "CCC", g2), strong(10, "D", "AAA", g1),
++    strong(11, "G", "CCC", g2),
++    weak(20, "C", "BBB", g1), weak(21, "W", "BBB", g1), weak(22, "D", "DDD", g2), weak(23, "G", "BBB", g1), weak(24, "W", "DDD", g2),
++  ];
++  const result = solveLineup(pool, constraints, "NHL", "draftkings", undefined, { timeoutMs: 2_000 });
++  assert.ok(!result.error, result.error);
++  assert.equal(result.lineup.length, 9);
++  const teams = new Set(result.lineup.map(p => p.team));
++  assert.ok(teams.size >= 3, `expected 3+ teams, got ${Array.from(teams).join(",")}`);
++  assert.equal(result.lineup.filter(p => p.position === "G").length, 1, "exactly one goalie");
++});
++
++test("DK classic CSV headers match DraftKings upload order", () => {
++  const header = (sport: string) => getPlatformConfig(sport, "draftkings").slots.map(s => s.replace(/\d+$/, "")).join(",");
++  assert.equal(header("NBA"), "PG,SG,SF,PF,C,G,F,UTIL");
++  assert.equal(header("NFL"), "QB,RB,RB,WR,WR,WR,TE,FLEX,DST");
++  assert.equal(header("NHL"), "C,C,W,W,W,D,D,G,UTIL");
++  assert.equal(header("GOLF"), "G,G,G,G,G,G");
++  assert.equal(header("SOCCER"), "F,F,M,M,D,D,GK,UTIL");
++});

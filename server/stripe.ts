@@ -4,6 +4,7 @@ import { recordFunnelEvent } from "./funnel";
 import { db } from "./db";
 import { and, eq, gte, sql } from "drizzle-orm";
 import { referralRedemptions } from "@shared/schema";
+import { receiptEmail, sendEmail } from "./email";
 import {
   PASSES,
   SPORT_PLAN_MONTHLY_CENTS,
@@ -446,6 +447,38 @@ async function resolveTierFromSubscription(subscription: Stripe.Subscription): P
   return "free";
 }
 
+function planLabel(tier: string | null | undefined, sportScope?: string | null): string {
+  if (tier === "pro") return "Champion";
+  if (tier === "star") return sportScope ? `Sharpshooter (${sportScope})` : "Sharpshooter";
+  return "EliteLineup";
+}
+
+function formatCents(cents: number | null | undefined, currency?: string | null): string | null {
+  if (cents == null || cents <= 0) return null;
+  const code = (currency || "usd").toUpperCase();
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: code }).format(cents / 100);
+  } catch {
+    return `$${(cents / 100).toFixed(2)}`;
+  }
+}
+
+/** Confirmation email after a purchase. Never throws; Stripe still sends its own receipt. */
+async function sendPurchaseEmail(opts: { userId: string; email?: string | null; planName: string; amount?: string | null; trial?: boolean; idempotencyKey: string }): Promise<void> {
+  try {
+    const email = opts.email || (await storage.getUser(opts.userId))?.email;
+    if (!email) return;
+    await sendEmail({
+      to: email,
+      ...receiptEmail({ planName: opts.planName, amount: opts.amount, trial: opts.trial }),
+      tags: [{ name: "type", value: "receipt" }],
+      idempotencyKey: opts.idempotencyKey,
+    });
+  } catch (err) {
+    console.error("[stripe] Purchase email failed:", err);
+  }
+}
+
 export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
@@ -463,6 +496,15 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
           customerId: typeof session.customer === "string" ? session.customer : null,
         });
         console.log(`[stripe] Pass ${session.metadata!.passId} for user ${userId}: ${granted ? "granted" : "skipped"}`);
+        if (granted) {
+          await sendPurchaseEmail({
+            userId,
+            email: session.customer_details?.email ?? session.customer_email,
+            planName: PASSES[session.metadata!.passId as PassId].label,
+            amount: formatCents(session.amount_total, session.currency),
+            idempotencyKey: `receipt:checkout:${session.id}`,
+          });
+        }
         break;
       }
 
@@ -481,6 +523,13 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
           draftAccess: true,
         });
         console.log(`[stripe] Draft Hub 2026 purchased: user ${userId}, draftAccess granted until ${accessEnd.toISOString()}`);
+        await sendPurchaseEmail({
+          userId,
+          email: session.customer_details?.email ?? session.customer_email,
+          planName: "Draft Hub",
+          amount: formatCents(session.amount_total, session.currency),
+          idempotencyKey: `receipt:checkout:${session.id}`,
+        });
         break;
       }
 
@@ -502,6 +551,36 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
         sportScope: isSportPlanSport(session.metadata?.sportScope) ? session.metadata!.sportScope : null,
       });
       console.log(`[stripe] Checkout completed: user ${userId} upgraded to ${tier}`);
+      await sendPurchaseEmail({
+        userId,
+        email: session.customer_details?.email ?? session.customer_email,
+        planName: planLabel(tier, session.metadata?.sportScope),
+        amount: formatCents(session.amount_total, session.currency),
+        trial: stripeSubscription.status === "trialing",
+        // Same key as the subscription.created/updated paths, so a subscription is emailed once.
+        idempotencyKey: `receipt:subscription:${subscriptionId}`,
+      });
+      break;
+    }
+
+    case "customer.subscription.created": {
+      // In-app trial signups start out "trialing" (never "incomplete"), so the
+      // updated handler below never sees them. Only confirm the purchase here;
+      // access is still granted by the existing updated/checkout handlers.
+      // Requires this event to be enabled on the Stripe webhook endpoint.
+      const subscription = event.data.object as Stripe.Subscription;
+      if (subscription.status !== "trialing" && subscription.status !== "active") break;
+      const userId = await resolveUserId(subscription);
+      if (!userId) break;
+      const tier = await resolveTierFromSubscription(subscription);
+      const item = subscription.items?.data?.[0];
+      await sendPurchaseEmail({
+        userId,
+        planName: planLabel(tier, subscription.metadata?.sportScope),
+        amount: subscription.status === "trialing" ? null : formatCents(item?.price?.unit_amount, item?.price?.currency),
+        trial: subscription.status === "trialing",
+        idempotencyKey: `receipt:subscription:${subscription.id}`,
+      });
       break;
     }
 
@@ -526,6 +605,19 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
           sportScope: isSportPlanSport(subscription.metadata?.sportScope) ? subscription.metadata.sportScope : null,
         });
         console.log(`[stripe] Subscription ${subscription.status}: user ${userId}, tier=${tier}`);
+        // In-app (Stripe Elements) signups start "incomplete"; the first move to
+        // active/trialing is the purchase. Checkout-session buys are emailed above.
+        const previousStatus = (event.data as any).previous_attributes?.status;
+        if (previousStatus === "incomplete") {
+          const item = subscription.items?.data?.[0];
+          await sendPurchaseEmail({
+            userId,
+            planName: planLabel(tier, subscription.metadata?.sportScope),
+            amount: subscription.status === "trialing" ? null : formatCents(item?.price?.unit_amount, item?.price?.currency),
+            trial: subscription.status === "trialing",
+            idempotencyKey: `receipt:subscription:${subscription.id}`,
+          });
+        }
         // The first real payment (trial converting, or no trial) is what earns the referrer a reward.
         if (subscription.status === "active") await rewardReferralIfDue(userId);
       } else if (subscription.status === "past_due" || subscription.status === "unpaid") {

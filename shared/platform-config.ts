@@ -3,14 +3,20 @@ import { type Player } from "./schema";
 export type Platform = "draftkings" | "fanduel" | "yahoo";
 export type Sport = "NBA" | "NHL" | "MLB" | "NFL" | "GOLF" | "SOCCER";
 
-// NBA is enabled and featured; retain the other active sports.
+// Season state (Dec 2026): NBA, NFL, NHL and GOLF are live. SOCCER (EPL/UCL)
+// is in season but shown as Coming Soon until it has a real projection source.
+// MLB is off-season (returns for Opening Day, late March).
 export const SPORT_ORDER: Sport[] = ["NBA", "MLB", "NFL", "GOLF", "SOCCER", "NHL"];
 /** Sports currently in-season and available for DFS contests */
 export const ACTIVE_SPORTS: Sport[] = ["NBA", "NFL", "GOLF", "NHL"];
 /** Sports off-season now but returning soon — shown in nav with a "Coming Soon" badge */
-export const COMING_SOON_SPORTS: Sport[] = [];
+export const COMING_SOON_SPORTS: Sport[] = ["SOCCER"];
+/** Badge text for COMING_SOON_SPORTS in the nav. Anything not listed shows "Coming Soon". */
+export const COMING_SOON_LABELS: Partial<Record<Sport, string>> = {
+  SOCCER: "Coming Soon",
+};
 /** Sports fully off-season — hidden from nav and disabled */
-export const OFF_SEASON_SPORTS: Sport[] = ["MLB", "SOCCER"];
+export const OFF_SEASON_SPORTS: Sport[] = ["MLB"];
 /** World Cup-specific promotions, pages, and API responses are currently disabled. */
 export const WORLD_CUP_ENABLED = false;
 /**

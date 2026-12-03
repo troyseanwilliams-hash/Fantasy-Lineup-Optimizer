@@ -185,12 +185,12 @@ export default function About() {
             Have a question, suggestion, or need help with your account? Our team is ready to assist you. Reach out and we'll get back to you as soon as possible.
           </p>
           <a
-            href="mailto:support@elitelineupai.com"
+            href="mailto:support@elitelineup.com"
             className="inline-flex items-center gap-2 text-emerald-400 hover:text-emerald-300 font-bold transition-colors"
             data-testid="link-support-email"
           >
             <Mail className="w-4 h-4" />
-            support@elitelineupai.com
+            support@elitelineup.com
           </a>
         </Card>
       </section>
