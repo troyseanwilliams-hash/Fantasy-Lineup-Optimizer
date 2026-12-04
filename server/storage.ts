@@ -753,9 +753,9 @@ export class DatabaseStorage implements IStorage {
     return await db.insert(props).values(insertProps).returning();
   }
 
-  /** Latest time props for this date were fetched from the Odds API (persists across restarts). */
+  /** Latest time value-ranked props for this date were fetched (persists across restarts). Older rows without an edge count as stale. */
   async getPropsFetchedAt(date: string): Promise<Date | null> {
-    const rows = await db.execute(sql`SELECT max(fetched_at) AS at FROM props WHERE created_date = ${date}`);
+    const rows = await db.execute(sql`SELECT max(fetched_at) AS at FROM props WHERE created_date = ${date} AND edge IS NOT NULL`);
     const at = ((rows.rows || rows) as any[])[0]?.at;
     return at ? new Date(at) : null;
   }

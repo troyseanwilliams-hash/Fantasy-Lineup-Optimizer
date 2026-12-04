@@ -6868,7 +6868,9 @@ async function ensurePropValueColumns(): Promise<void> {
       ADD COLUMN IF NOT EXISTS best_odds integer,
       ADD COLUMN IF NOT EXISTS best_book text,
       ADD COLUMN IF NOT EXISTS book_count integer,
-      ADD COLUMN IF NOT EXISTS fetched_at timestamp DEFAULT now()`);
+      ADD COLUMN IF NOT EXISTS fetched_at timestamp`);
+    // Default set separately so existing rows stay NULL (unknown fetch time).
+    await db.execute(sql`ALTER TABLE props ALTER COLUMN fetched_at SET DEFAULT now()`);
   } catch (err) {
     console.error("[Props] could not add value columns:", err);
   }
