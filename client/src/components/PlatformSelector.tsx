@@ -21,6 +21,12 @@ export function PlatformSelector({
   const isAdmin = tier === "admin";
   const isPaid = tier === "star" || tier === "pro" || isAdmin;
 
+  // With only one platform available (DraftKings today), a one-button picker
+  // just repeats the platform badge next to it, so show nothing.
+  const visible = ALL_PLATFORMS.filter(({ value: p }) =>
+    isPlatformSupported(sport as Sport, p) && !(p === "fanduel" && !FANDUEL_ENABLED));
+  if (visible.length <= 1) return null;
+
   return (
     <div
       className={`flex items-center bg-slate-800/60 border border-slate-700/50 rounded-xl p-1 gap-0.5 ${className}`}
