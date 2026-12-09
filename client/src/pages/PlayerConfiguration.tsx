@@ -75,7 +75,12 @@ export default function PlayerConfiguration() {
   baselineRef.current = baseline;
 
   useEffect(() => {
-    if (!slateId && slates?.length) setSlateId(slates.find(s => s.isActive !== false)?.id ?? slates[0].id);
+    if (slateId || !slates?.length) return;
+    // Default to the next slate that hasn't started (main slates first), not the oldest one.
+    const now = Date.now();
+    const upcoming = slates.filter(s => s.isActive !== false && new Date(s.startTime).getTime() > now);
+    const pick = upcoming.find(s => s.isMain) ?? upcoming[0] ?? slates.find(s => s.isActive !== false) ?? slates[0];
+    setSlateId(pick.id);
   }, [slates, slateId]);
 
   const configQuery = useQuery<Configuration>({

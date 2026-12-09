@@ -54,6 +54,8 @@ import { registerRevenueRoutes, sportScopeViolation } from "./revenue";
 import { APP_URL, injuryAlertEmail, isEmailConfigured, sendEmail } from "./email";
 import { isSportPlanSport } from "@shared/plans";
 import { deactivateExpiredSlates, getLatestGameStart } from "./slate-lifecycle";
+import { attachLineupOwnership } from "./lineup-ownership";
+import { guestOptimizeLimit } from "./optimize-rate-limit";
 import { solveWithBudget, validatedIntegralResult, remainingSolverTime, yieldToEventLoop, type SolverBudget } from "./solver-guard";
 import { createLineupEnrichmentLoader } from "./lineups-enrichment";
 import { NFL_PRACTICE_SQUAD_DETAIL, protectNFLPracticeSquadMarker } from "./nfl-roster-eligibility";
@@ -545,6 +547,8 @@ export async function registerRoutes(
     try {
       const allSlates = await storage.getSlates();
       const graceCutoff = new Date(Date.now() - 3 * 60 * 60 * 1000);
+      // Player Configuration asks for started slates too, so saved overrides stay reachable.
+      const includeStarted = req.query.includeStarted === "true";
       const active = allSlates
         .filter(s => s.isActive !== false && (s.sport !== "MLB" || ACTIVE_SPORTS.includes("MLB")))
         .sort((a, b) => {
@@ -572,6 +576,9 @@ export async function registerRoutes(
             }
           }
         }
+        // Hide slates whose last game started more than 3 hours ago. The hourly
+        // cron also marks them inactive, but it only runs while the server is awake.
+        if (!includeStarted && getLatestGameStart(s, players) < graceCutoff) return null;
         const storedGC = (s as any).gameCount ?? 0;
         return {
           ...s,
@@ -583,7 +590,7 @@ export async function registerRoutes(
           games:        Array.from(gameSet).sort(),
         };
       }));
-      res.json(enriched);
+      res.json(enriched.filter(Boolean));
     } catch (err) {
       console.error("Slates error:", err);
       res.status(500).json({ message: "Failed to fetch slates" });
@@ -1237,7 +1244,7 @@ export async function registerRoutes(
     });
   }
 
-  app.post(api.optimizer.optimize.path, async (req, res) => {
+  app.post(api.optimizer.optimize.path, guestOptimizeLimit(isLoggedIn), async (req, res) => {
     const optimizeStartTime = Date.now();
     const optimizeDeadline = optimizeStartTime + 26_000;
     try {
@@ -5103,7 +5110,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/optimize/pro", async (req, res) => {
+  app.post("/api/optimize/pro", guestOptimizeLimit(isLoggedIn), async (req, res) => {
     let proSolveDeadline = Date.now() + 26_000;
     try {
       if (!isLoggedIn(req)) return res.sendStatus(401);
@@ -5500,6 +5507,7 @@ export async function registerRoutes(
           ? `Partial results: generated ${lineupResults.length} of ${constraints.lineupCount} requested lineups within the candidate/search budget and hard exposure limits. All percentages use the returned batch size.`
           : undefined;
 
+      attachLineupOwnership(lineupResults, playersWithOwnership);
       res.json({ lineups: lineupResults, boostsSummary, injurySummary, message,
         searchDiagnostics: { ...qualityReport(lineupResults.map(c => c.totalProjectedPoints),
           Math.max(proBaselineProjection, ...lineupResults.map(c => c.totalProjectedPoints)), constraints.projectedPointsFloor, usedLineupKeys.size, constraints.lineupCount,
@@ -5548,7 +5556,7 @@ export async function registerRoutes(
     outperformerMode:     z.boolean().default(false),
   });
 
-  app.post("/api/optimize/sim", async (req, res) => {
+  app.post("/api/optimize/sim", guestOptimizeLimit(isLoggedIn), async (req, res) => {
     if (!isLoggedIn(req)) return res.sendStatus(401);
 
     const startTime = Date.now();
