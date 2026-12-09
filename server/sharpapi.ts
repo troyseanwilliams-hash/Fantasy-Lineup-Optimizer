@@ -44,6 +44,7 @@ export interface SharpRow {
   event_start_time?: string;
   is_live?: boolean;
   is_player_prop?: boolean;
+  is_alternate_line?: boolean;
   player_name?: string;
   stat_category?: string;
   is_active?: boolean;
@@ -77,6 +78,9 @@ const MARKET_ALIASES: Record<string, string> = {
   player_turnovers: "player_turnovers",
   player_points_rebounds_assists: "player_points_rebounds_assists",
   player_pra: "player_points_rebounds_assists",
+  player_points_rebounds: "player_points_rebounds",
+  player_points_assists: "player_points_assists",
+  player_rebounds_assists: "player_rebounds_assists",
   player_shots_on_goal: "player_shots_on_goal",
   player_sog: "player_shots_on_goal",
   player_blocked_shots: "player_blocked_shots",
@@ -128,7 +132,8 @@ const unknownMarketsLogged = new Set<string>();
 
 /** Maps a SharpAPI row to an Odds API market key, or null when it isn't a player stat we use. */
 export function mapSharpMarket(row: Pick<SharpRow, "market_type" | "stat_category" | "league">): string | null {
-  const mt = String(row.market_type || "").toLowerCase();
+  // SharpAPI joins combo stats with "_+_" (player_points_+_rebounds_+_assists).
+  const mt = String(row.market_type || "").toLowerCase().replace(/_\+_/g, "_").replace(/\s+/g, "_");
   if (MARKET_ALIASES[mt]) return MARKET_ALIASES[mt];
   const stat = String(row.stat_category || "").toLowerCase().replace(/[\s-]+/g, "_");
   if (STAT_ALIASES[stat]) {
@@ -196,7 +201,7 @@ async function paced(): Promise<void> {
   lastRequestAt = Date.now();
 }
 
-async function getPage(params: URLSearchParams): Promise<{ data: SharpRow[]; next: { cursor?: string; offset?: number } | null; rateLeft: string | null } | { error: string }> {
+async function getPage(params: URLSearchParams): Promise<{ data: SharpRow[]; next: { cursor?: string; offset?: number } | null; rateLeft: string | null } | { error: string; rateLimitedForMs?: number }> {
   await paced();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
@@ -208,7 +213,8 @@ async function getPage(params: URLSearchParams): Promise<{ data: SharpRow[]; nex
     const rateLeft = res.headers.get("x-ratelimit-remaining");
     if (res.status === 429) {
       const retry = Number(res.headers.get("retry-after"));
-      return { error: `rate limited${Number.isFinite(retry) ? `, retry in ${retry}s` : ""}` };
+      const waitMs = Number.isFinite(retry) && retry >= 0 ? retry * 1000 : 60_000;
+      return { error: `rate limited, retry in ${Math.round(waitMs / 1000)}s`, rateLimitedForMs: waitMs };
     }
     if (!res.ok) return { error: `HTTP ${res.status}` };
     const body: any = await res.json();
@@ -248,20 +254,27 @@ export async function fetchSharpPlayerProps(sport: string): Promise<SharpRow[]> 
     let error: string | undefined;
     let rateLeft: string | null = null;
     while (pages < MAX_PAGES) {
+      // Only league, books and page size go to the server. Tested Dec 2026: adding
+      // is_live=false returned no rows and market=props cut 35 rows to 1, so
+      // live rows, non-player markets and alternates are filtered here instead.
       const params = new URLSearchParams({
         league,
         sportsbook: "draftkings,fanduel",
-        market: "props",
-        is_main_line: "true",
-        is_live: "false",
         limit: String(PAGE_LIMIT),
       });
       if (cursor) params.set("cursor", cursor);
       else if (offset != null) params.set("offset", String(offset));
-      const page = await getPage(params);
+      let page = await getPage(params);
+      if ("error" in page && page.rateLimitedForMs != null && page.rateLimitedForMs <= 65_000) {
+        // Another caller (or the dev workspace on the same key) used this minute's requests.
+        await new Promise(r => setTimeout(r, page.rateLimitedForMs! + 500));
+        page = await getPage(params);
+      }
       pages++;
       if ("error" in page) { error = page.error; break; }
-      rows.push(...page.data);
+      for (const r of page.data) {
+        if (r && r.player_name && !r.is_live && r.is_alternate_line !== true) rows.push(r);
+      }
       rateLeft = page.rateLeft;
       if (!page.next) break;
       if (page.next.cursor) { cursor = page.next.cursor; offset = undefined; }

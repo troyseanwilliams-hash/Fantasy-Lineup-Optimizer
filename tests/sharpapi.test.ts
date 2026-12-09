@@ -36,6 +36,8 @@ test("maps market slugs and stat categories onto Odds API keys", () => {
   assert.equal(mapSharpMarket({ market_type: "something_new", stat_category: "Passing Yards" }), "player_pass_yds");
   assert.equal(mapSharpMarket({ market_type: "anytime_touchdown_scorer" }), "player_anytime_td");
   assert.equal(mapSharpMarket({ market_type: "player_first_basket" }), null);
+  assert.equal(mapSharpMarket({ market_type: "player_points_+_rebounds_+_assists" }), "player_points_rebounds_assists");
+  assert.equal(mapSharpMarket({ market_type: "player_points_+_rebounds" }), "player_points_rebounds");
 });
 
 test("groups rows into one event with a bookmaker per sportsbook", () => {
@@ -87,8 +89,10 @@ test("pages with the cursor, sends the key, and caches the pull", async () => {
     calls.push(url);
     assert.equal(init.headers["X-API-Key"], "sk_test");
     const u = new URL(url);
-    assert.equal(u.searchParams.get("market"), "props");
-    assert.equal(u.searchParams.get("is_main_line"), "true");
+    assert.equal(u.searchParams.get("league"), "nba");
+    // These filters returned no rows from SharpAPI, so they must not be sent.
+    assert.equal(u.searchParams.get("is_live"), null);
+    assert.equal(u.searchParams.get("market"), null);
     const second = u.searchParams.get("cursor") === "c2";
     const body = second
       ? { data: rows.slice(2, 4), pagination: { has_more: false } }
@@ -101,6 +105,32 @@ test("pages with the cursor, sends the key, and caches the pull", async () => {
   assert.equal(calls.length, 2);
   await fetchSharpPlayerProps("NBA");
   assert.equal(calls.length, 2, "second call is served from the cache");
+});
+
+test("keeps only pre-game, main-line player rows", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    data: [
+      ...rows.slice(0, 2),
+      { ...rows[0], player_name: undefined, market_type: "total_points" },
+      { ...rows[0], is_alternate_line: true, line: 30.5 },
+      { ...rows[0], is_live: true },
+    ],
+    pagination: { has_more: false },
+  }), { status: 200 })) as any;
+  const got = await fetchSharpPlayerProps("NBA");
+  assert.equal(got.length, 2);
+});
+
+test("waits and retries once after a rate limit", async () => {
+  let n = 0;
+  globalThis.fetch = (async () => {
+    n++;
+    if (n === 1) return new Response(JSON.stringify({ code: "rate_limited" }), { status: 429, headers: { "retry-after": "0" } });
+    return new Response(JSON.stringify({ data: rows.slice(0, 2), pagination: { has_more: false } }), { status: 200 });
+  }) as any;
+  const got = await fetchSharpPlayerProps("NBA");
+  assert.equal(n, 2);
+  assert.equal(got.length, 2);
 });
 
 test("returns nothing and caches nothing when the first request fails", async () => {
