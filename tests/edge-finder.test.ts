@@ -173,3 +173,29 @@ test("a blocked direct PrizePicks feed (403) does not stop edges from the Odds A
   assert.equal(r.body.feedOk, true);
   assert.equal(r.body.edges[0]?.site, "PrizePicks");
 });
+
+test("parseUnderdogLines keeps active, balanced, mapped NBA lines and tags the site", async () => {
+  const { parseUnderdogLines } = await import("../server/edge-finder");
+  const data = {
+    players: [{ id: "p1", first_name: "Giannis", last_name: "Antetokounmpo", sport_id: "NBA" }, { id: "p2", first_name: "Connor", last_name: "McDavid", sport_id: "NHL" }],
+    appearances: [{ id: "a1", player_id: "p1", match_id: 7 }, { id: "a2", player_id: "p2", match_id: 8 }],
+    games: [{ id: 7, scheduled_at: "2026-12-10T00:30:00Z", status: "scheduled" }, { id: 8, scheduled_at: "2026-12-10T00:00:00Z", status: "scheduled" }],
+    over_under_lines: [
+      { id: "l1", status: "active", line_type: "balanced", stat_value: "27.5", over_under: { appearance_stat: { appearance_id: "a1", stat: "points" } } },
+      { id: "l2", status: "active", line_type: "balanced", stat_value: "1.5", over_under: { appearance_stat: { appearance_id: "a1", stat: "three_points_made" } } },
+      { id: "l3", status: "suspended", line_type: "balanced", stat_value: "11.5", over_under: { appearance_stat: { appearance_id: "a1", stat: "rebounds" } } },
+      { id: "l4", status: "active", line_type: "balanced", stat_value: "2.5", over_under: { appearance_stat: { appearance_id: "a1", stat: "period_1_points" } } },
+      { id: "l5", status: "active", line_type: "discounted", stat_value: "40.5", over_under: { appearance_stat: { appearance_id: "a1", stat: "pts_rebs_asts" } } },
+      { id: "l6", status: "active", line_type: "balanced", stat_value: "3.5", over_under: { appearance_stat: { appearance_id: "a2", stat: "shots" } } },
+    ],
+  };
+  const nba = parseUnderdogLines("NBA", data);
+  assert.deepEqual(nba.map((l) => [l.stat, l.line, l.oddsType, l.site]), [["points", 27.5, "standard", "Underdog"], ["threes", 1.5, "standard", "Underdog"], ["pra", 40.5, "discounted", "Underdog"]]);
+  assert.equal(nba[0].player, "Giannis Antetokounmpo");
+  assert.deepEqual(parseUnderdogLines("NHL", data).map((l) => l.stat), ["shots"]);
+});
+
+test("Underdog targets are labeled with their site", () => {
+  const r = findEdges([pp({ site: "Underdog" })], [bk()], now);
+  assert.equal(r[0]?.site, "Underdog");
+});

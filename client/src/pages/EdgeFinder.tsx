@@ -12,7 +12,7 @@ type Edge = {
 };
 type EdgeResponse = {
   beta: boolean; notice: string; sport: string; feedOk: boolean; lastUpdated: string | null;
-  refreshesToday?: number; refreshCap?: number; total: number; lockedCount: number; edges: Edge[];
+  refreshesToday?: number; refreshCap?: number; pickemLines?: number; bookLines?: number; total: number; lockedCount: number; edges: Edge[];
 };
 
 const STAT: Record<string, string> = { points: "Points", rebounds: "Rebounds", assists: "Assists", threes: "3-Pointers", pra: "Pts+Reb+Ast", shots: "Shots" };
@@ -56,11 +56,11 @@ export default function EdgeFinder() {
         {(["NBA", "NHL"] as const).map((s) => <button key={s} onClick={() => { setSport(s); setOpen(null); }} className={`h-10 rounded-full border px-5 text-sm font-black ${sport === s ? "border-emerald-500 bg-emerald-500 text-slate-950" : "border-slate-700 bg-slate-900 text-slate-300"}`}>{s}</button>)}
         <button onClick={forceRefresh} disabled={isFetching} className="ml-auto inline-flex h-10 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-black text-slate-300 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} /> Refresh now</button>
       </div>
-      {data && <p className="mt-2 text-xs text-slate-500">Updated {data.lastUpdated ? new Date(data.lastUpdated).toLocaleString() : "never"} · refreshes today {data.refreshesToday ?? 0}/{data.refreshCap ?? 0} · feed {data.feedOk ? "ok" : "unavailable"}</p>}
+      {data && <p className="mt-2 text-xs text-slate-500">Updated {data.lastUpdated ? new Date(data.lastUpdated).toLocaleString() : "never"} · refreshes today {data.refreshesToday ?? 0}/{data.refreshCap ?? 0} · feed {data.feedOk ? "ok" : "unavailable"} · {data.pickemLines ?? 0} pick'em lines vs {data.bookLines ?? 0} sportsbook lines</p>}
 
       <div className="mt-6 space-y-3">
         {isLoading ? <div className="h-24 animate-pulse rounded-2xl bg-slate-800/60" /> : error ? <p className="text-sm text-rose-300">Could not load the Edge Finder.</p> : !data || data.edges.length === 0 ?
-          <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 px-6 py-12 text-center text-sm text-slate-400">No edges right now. That is normal when games are far off, books agree, or no ODDS_API_KEY is set. Check back after the next refresh window (11:00, 15:00, 18:00 ET).</div> :
+          <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 px-6 py-12 text-center text-sm text-slate-400">No edges right now. That is normal when games are more than a day and a half off or the pick'em lines match the books. Data: Underdog's board vs DraftKings and FanDuel (SharpAPI). Check back after the next refresh window (11:00, 15:00, 18:00 ET).</div> :
           data.edges.map((e) => { const k = `${e.type}-${e.site}-${e.player}-${e.stat}-${e.side}`; return <article key={k} className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0"><div className="text-[10px] font-black uppercase tracking-[.18em] text-emerald-400">{e.type === "dfs" ? `Play on ${e.site}` : `Sportsbook value: ${e.site}`}</div>
