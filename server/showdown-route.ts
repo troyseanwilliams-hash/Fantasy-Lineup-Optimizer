@@ -12,6 +12,8 @@ import { getLatestGameStart } from "./slate-lifecycle";
 import { addNFLQuarterbackStacks } from "./nfl-qb-stacks";
 import { solveWithBudget, validatedIntegralResult, yieldToEventLoop } from "./solver-guard";
 import { NFL_PRACTICE_SQUAD_DETAIL } from "./nfl-roster-eligibility";
+import { applyConfigurationToShowdown, type ShowdownConfigurable } from "./showdown-configuration";
+import { resolveConfigurationOverrides } from "./player-configuration";
 import {
   isGolfMissedCutMarkerForDraftGroup,
 } from "./golf-missed-cut";
@@ -27,6 +29,16 @@ function getSessionUserId(req: Request): string | null {
 }
 function isLoggedIn(req: Request): boolean {
   return !!getSessionUserId(req);
+}
+
+/** Saved Player Configuration (paid plans and admins) applied to a Showdown request. */
+async function applySavedConfiguration(req: Request, slateId: number, input: ShowdownConfigurable, players: Player[]): Promise<void> {
+  const userId = getSessionUserId(req);
+  if (!userId) return;
+  const [user, sub] = await Promise.all([storage.getUser(userId), storage.getSubscription(userId)]);
+  if (!user?.isAdmin && (!sub || sub.tier === "free")) return;
+  const overrides = resolveConfigurationOverrides(await storage.getPlayerOverrides(userId, slateId), players);
+  applyConfigurationToShowdown(input, overrides, players);
 }
 
 export function computeAuthoritativeShowdownTotals(
@@ -386,6 +398,7 @@ showdownRouter.post("/api/showdown/optimize", async (req, res) => {
     if (!config) return res.status(400).json({ message: `Showdown not supported for ${input.sport} on ${input.platform}` });
 
     const allPlayers = await storage.getPlayersBySlate(input.slateId);
+    await applySavedConfiguration(req, input.slateId, input, allPlayers);
 
     const lockedPracticeSquad = [
       input.lockedCaptainId,
@@ -934,6 +947,7 @@ showdownRouter.post("/api/showdown/optimize/sim", async (req, res) => {
     if (!config) return res.status(400).json({ message: `Showdown not supported for ${input.sport} on ${input.platform}` });
 
     const allPlayers = await storage.getPlayersBySlate(input.slateId);
+    await applySavedConfiguration(req, input.slateId, input, allPlayers);
 
     const lockedPracticeSquad = [
       input.lockedCaptainId,
