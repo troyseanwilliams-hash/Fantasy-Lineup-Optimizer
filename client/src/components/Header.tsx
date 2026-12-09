@@ -328,12 +328,6 @@ export function Header() {
                     <span className="text-sm font-bold text-slate-300">Prop Bets</span>
                   </DropdownMenuItem>
                 </Link>
-                {user?.isAdmin && <Link href="/edge-finder">
-                  <DropdownMenuItem className="cursor-pointer" data-testid="nav-edge-finder">
-                    <Zap className="w-4 h-4 mr-2 text-emerald-400" />
-                    <span className="text-sm font-bold text-slate-300">Edge Finder (admin test)</span>
-                  </DropdownMenuItem>
-                </Link>}
                 <Link href="/showdown">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-showdown">
                     <Swords className="w-4 h-4 mr-2 text-amber-400" />
