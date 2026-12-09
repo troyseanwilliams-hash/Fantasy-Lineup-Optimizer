@@ -392,7 +392,7 @@ function TopScorersSection({ players, slateId, sport }: { players: DashboardPlay
             <Zap className="w-4 h-4 text-amber-400 fill-current" />
           </div>
           <div>
-            <h2 className="text-lg font-black text-white tracking-tight">AI Top Plays</h2>
+            <h2 className="text-lg font-black text-white tracking-tight">Top Projected Plays</h2>
             <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Highest projected fantasy output</p>
           </div>
         </div>
@@ -417,7 +417,7 @@ function TopScorersSection({ players, slateId, sport }: { players: DashboardPlay
             </div>
             <div>
               <div className="flex items-center gap-2 mb-0.5">
-                <span className="text-xs font-black text-amber-400 uppercase tracking-wider">#1 AI Pick</span>
+                <span className="text-xs font-black text-amber-400 uppercase tracking-wider">#1 Projection</span>
                 <Badge className="bg-volt-500/20 text-volt-400 border-volt-500/30 text-[10px] font-black px-1.5 py-0" data-testid="hero-value-badge">{heroValue}x value</Badge>
               </div>
               <p className="text-xl font-black text-white">{hero.name}</p>

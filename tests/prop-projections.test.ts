@@ -113,3 +113,34 @@ test("applyPropProjections blends NBA players from the feed cache", () => {
   assert.notEqual(out[0].projectedPoints, "55");
   close(Number(out[0].projectedPoints), 0.5 * 55 + 0.5 * out[0].propProjection, 0.01);
 });
+
+import { normalInv, normalMeanFromLine, projectFromLines } from "../server/prop-projections";
+
+test("normalInv inverts the normal CDF", () => {
+  assert.ok(Math.abs(normalInv(0.5)) < 1e-9);
+  assert.ok(Math.abs(normalInv(0.8413447) - 1) < 1e-4);
+  assert.ok(Math.abs(normalInv(0.0227501) + 2) < 1e-4);
+});
+
+test("odds move the expected stat off the line, capped at 30–70%", () => {
+  assert.equal(normalMeanFromLine(24.5, null, 7), 24.5);
+  assert.equal(normalMeanFromLine(24.5, 0.5, 7), 24.5);
+  const fav = normalMeanFromLine(24.5, 0.58, 7.35); // Over about −140
+  assert.ok(fav > 25.8 && fav < 26.0, `fav ${fav}`);
+  const capped = normalMeanFromLine(24.5, 0.95, 7.35);
+  assert.ok(Math.abs(capped - (24.5 + 7.35 * normalInv(0.7))) < 1e-9, "P(over) clamps at 70%");
+});
+
+test("an NBA projection rises when the books lean over", () => {
+  const lines = (overPrice: number, underPrice: number) => ({
+    name: "X", normName: "x", eventId: "e", homeTeam: "", awayTeam: "", commenceTime: "",
+    markets: {
+      player_points: { line: 24.5, overPrice, underPrice, book: "draftkings" },
+      player_rebounds: { line: 6.5, overPrice: -110, underPrice: -110, book: "draftkings" },
+      player_assists: { line: 5.5, overPrice: -110, underPrice: -110, book: "draftkings" },
+    },
+  });
+  const even = projectFromLines("NBA", "SF", lines(-110, -110) as any)!.points;
+  const over = projectFromLines("NBA", "SF", lines(-150, +125) as any)!.points;
+  assert.ok(over > even + 1, `even ${even}, over ${over}`);
+});

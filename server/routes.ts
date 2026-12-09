@@ -32,6 +32,7 @@ import { type OptimizationConstraints, type ProOptimizationConstraints, type Pla
 import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
 import { fetchAllPropsForSport, normalizePropPlayerName, type ParsedProp } from "./odds-api";
 import { sharpApiEnabled } from "./sharpapi";
+import { isTopPick, normalizePropTier, selectPropsForTier } from "@shared/prop-picks";
 import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
 import { fetchBDLStats, normalizeName } from "./balldontlie-stats";
 import { refreshRecentlyPlayed, getRecentlyPlayedCache, normalizePlayerName } from "./espn-activity";
@@ -6638,44 +6639,19 @@ export async function registerRoutes(
       tier = propsUser?.isAdmin ? "pro" : (sub?.tier || "free");
     }
 
-    const maxPerSport = !isAuthenticated ? 0 : tier === "pro" ? 15 : tier === "star" ? 5 : 2;
-
-    const propsBySport: Record<string, typeof sorted> = {};
-    for (const prop of sorted) {
-      if (!propsBySport[prop.sport]) propsBySport[prop.sport] = [];
-      propsBySport[prop.sport].push(prop);
-    }
-
-    if (!isAuthenticated) {
-      const freeProps: typeof sorted = [];
-      for (const sportKey of Object.keys(propsBySport)) {
-        const sportProps = propsBySport[sportKey];
-        if (sportProps.length > 0) {
-          freeProps.push(sportProps[0]);
-        }
-      }
-      const lockedCount = sorted.length - freeProps.length;
-      return res.json({ props: freeProps, tier: "guest", totalCount: sorted.length, lockedCount, maxPerSport: 1, refreshing });
-    }
-
-    if (tier === "pro") {
-      const limitedProps: typeof sorted = [];
-      for (const sportKey of Object.keys(propsBySport)) {
-        limitedProps.push(...propsBySport[sportKey].slice(0, maxPerSport));
-      }
-      return res.json({ props: limitedProps, tier, totalCount: sorted.length, maxPerSport, refreshing });
-    }
-
-    const visibleProps: typeof sorted = [];
-    let lockedCount = 0;
-    for (const sportKey of Object.keys(propsBySport)) {
-      const sportProps = propsBySport[sportKey];
-      // Already sorted best value first.
-      visibleProps.push(...sportProps.slice(0, maxPerSport));
-      lockedCount += Math.max(0, sportProps.length - maxPerSport);
-    }
-
-    res.json({ props: visibleProps, tier, totalCount: sorted.length, lockedCount, maxPerSport, refreshing });
+    // Top Picks and per-plan visibility: shared/prop-picks.ts.
+    const propTier = normalizePropTier(tier, isAuthenticated);
+    const tiered = selectPropsForTier(sorted, propTier);
+    res.json({
+      props: tiered.props,
+      tier: propTier,
+      totalCount: sorted.length,
+      lockedCount: tiered.lockedCount,
+      lockedTopPicks: tiered.lockedTopPicks,
+      topPickCount: sorted.filter(p => isTopPick(p.edge, p.bookCount)).length,
+      maxPerSport: tiered.maxPerSport,
+      refreshing,
+    });
   });
 
   app.get("/api/active-sports", async (req, res) => {

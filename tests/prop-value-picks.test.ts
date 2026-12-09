@@ -57,3 +57,23 @@ test("one pick per player and market, sorted best value first", () => {
   assert.equal(picks[0].playerName, "G H");
   assert.ok(picks[0].edge >= picks[1].edge);
 });
+
+test("two books: the best price is judged against the other book, not an average including itself", () => {
+  // Both books agree (-110/-110): no edge, though the old average-based math
+  // could show one when prices differ slightly.
+  const flat = rankPropPicks([
+    book("DraftKings", [["Over", "I J", 20.5, -110], ["Under", "I J", 20.5, -110]]),
+    book("FanDuel", [["Over", "I J", 20.5, -110], ["Under", "I J", 20.5, -110]]),
+  ]);
+  assert.ok(flat[0].edge < 0, `edge ${flat[0].edge}`);
+
+  // FanDuel's Over at +120 vs DraftKings' fair ~50%: real value of about +10%.
+  const [p] = rankPropPicks([
+    book("DraftKings", [["Over", "K L", 4.5, -110], ["Under", "K L", 4.5, -110]]),
+    book("FanDuel", [["Over", "K L", 4.5, +120], ["Under", "K L", 4.5, -150]]),
+  ]);
+  assert.equal(p.pick, "Over");
+  assert.equal(p.bestBook, "FanDuel");
+  assert.ok(p.edge > 0.08 && p.edge < 0.12, `edge ${p.edge}`);
+  assert.equal(p.bookCount, 2);
+});
