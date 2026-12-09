@@ -720,9 +720,9 @@ app.use((req, res, next) => {
       log("Scheduled pre-contest status refresh (every 5 min within 1 hour of lock)", "cron");
 
       // Player-prop feed for projections (NBA/NHL/NFL): hourly per sport plus a
-      // forced pull ~45 min before the earliest main-slate lock. No-op without ODDS_API_KEY.
+      // forced pull ~45 min before the earliest main-slate lock. No-op without SHARPAPI_KEY or ODDS_API_KEY.
       cron.schedule("7,22,37,52 * * * *", async () => {
-        if (!process.env.ODDS_API_KEY) return;
+        if (!process.env.ODDS_API_KEY && !process.env.SHARPAPI_KEY) return;
         try {
           await runScheduledPropRefresh(await storage.getSlates());
         } catch (err) {

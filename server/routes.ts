@@ -31,6 +31,7 @@ function isLoggedIn(req: Request): boolean {
 import { type OptimizationConstraints, type ProOptimizationConstraints, type Player, type Slate, type Lineup, type InsertProp, type InsertAlert, type Alert, proOptimizationConstraintSchema } from "@shared/schema";
 import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
 import { fetchAllPropsForSport, normalizePropPlayerName, type ParsedProp } from "./odds-api";
+import { sharpApiEnabled } from "./sharpapi";
 import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
 import { fetchBDLStats, normalizeName } from "./balldontlie-stats";
 import { refreshRecentlyPlayed, getRecentlyPlayedCache, normalizePlayerName } from "./espn-activity";
@@ -51,6 +52,8 @@ import { registerRevenueRoutes, sportScopeViolation } from "./revenue";
 import { APP_URL, injuryAlertEmail, isEmailConfigured, sendEmail } from "./email";
 import { isSportPlanSport } from "@shared/plans";
 import { deactivateExpiredSlates, getLatestGameStart } from "./slate-lifecycle";
+import { attachLineupOwnership } from "./lineup-ownership";
+import { guestOptimizeLimit } from "./optimize-rate-limit";
 import { solveWithBudget, validatedIntegralResult, remainingSolverTime, yieldToEventLoop, type SolverBudget } from "./solver-guard";
 import { createLineupEnrichmentLoader } from "./lineups-enrichment";
 import { NFL_PRACTICE_SQUAD_DETAIL, protectNFLPracticeSquadMarker } from "./nfl-roster-eligibility";
@@ -540,6 +543,8 @@ export async function registerRoutes(
     try {
       const allSlates = await storage.getSlates();
       const graceCutoff = new Date(Date.now() - 3 * 60 * 60 * 1000);
+      // Player Configuration asks for started slates too, so saved overrides stay reachable.
+      const includeStarted = req.query.includeStarted === "true";
       const active = allSlates
         .filter(s => s.isActive !== false && (s.sport !== "MLB" || ACTIVE_SPORTS.includes("MLB")))
         .sort((a, b) => {
@@ -567,6 +572,9 @@ export async function registerRoutes(
             }
           }
         }
+        // Hide slates whose last game started more than 3 hours ago. The hourly
+        // cron also marks them inactive, but it only runs while the server is awake.
+        if (!includeStarted && getLatestGameStart(s, players) < graceCutoff) return null;
         const storedGC = (s as any).gameCount ?? 0;
         return {
           ...s,
@@ -578,7 +586,7 @@ export async function registerRoutes(
           games:        Array.from(gameSet).sort(),
         };
       }));
-      res.json(enriched);
+      res.json(enriched.filter(Boolean));
     } catch (err) {
       console.error("Slates error:", err);
       res.status(500).json({ message: "Failed to fetch slates" });
@@ -1232,7 +1240,7 @@ export async function registerRoutes(
     });
   }
 
-  app.post(api.optimizer.optimize.path, async (req, res) => {
+  app.post(api.optimizer.optimize.path, guestOptimizeLimit(isLoggedIn), async (req, res) => {
     const optimizeStartTime = Date.now();
     const optimizeDeadline = optimizeStartTime + 26_000;
     try {
@@ -5098,7 +5106,7 @@ export async function registerRoutes(
     }
   });
 
-  app.post("/api/optimize/pro", async (req, res) => {
+  app.post("/api/optimize/pro", guestOptimizeLimit(isLoggedIn), async (req, res) => {
     let proSolveDeadline = Date.now() + 26_000;
     try {
       if (!isLoggedIn(req)) return res.sendStatus(401);
@@ -5495,6 +5503,7 @@ export async function registerRoutes(
           ? `Partial results: generated ${lineupResults.length} of ${constraints.lineupCount} requested lineups within the candidate/search budget and hard exposure limits. All percentages use the returned batch size.`
           : undefined;
 
+      attachLineupOwnership(lineupResults, playersWithOwnership);
       res.json({ lineups: lineupResults, boostsSummary, injurySummary, message,
         searchDiagnostics: { ...qualityReport(lineupResults.map(c => c.totalProjectedPoints),
           Math.max(proBaselineProjection, ...lineupResults.map(c => c.totalProjectedPoints)), constraints.projectedPointsFloor, usedLineupKeys.size, constraints.lineupCount,
@@ -5543,7 +5552,7 @@ export async function registerRoutes(
     outperformerMode:     z.boolean().default(false),
   });
 
-  app.post("/api/optimize/sim", async (req, res) => {
+  app.post("/api/optimize/sim", guestOptimizeLimit(isLoggedIn), async (req, res) => {
     if (!isLoggedIn(req)) return res.sendStatus(401);
 
     const startTime = Date.now();
@@ -6851,8 +6860,8 @@ export async function registerRoutes(
   return httpServer;
 }
 
-// Prop Bets come only from real DraftKings Sportsbook lines via The Odds API.
-// When there is no ODDS_API_KEY or no lines are posted, nothing is written and
+// Prop Bets come only from real sportsbook lines, via SharpAPI when SHARPAPI_KEY
+// is set, else The Odds API. When neither key is set or no lines are posted, nothing is written and
 // the Prop Bets page shows an empty state. No synthetic lines are generated.
 //
 // The scheduler calls generateDailyProps every hour, at startup, and the Prop
@@ -6892,7 +6901,8 @@ let lastPropsAttemptAt = 0;
 
 function propsRefreshIntervalMs(): number {
   const h = Number(process.env.PROPS_REFRESH_HOURS);
-  return (Number.isFinite(h) && h > 0 ? h : 6) * 60 * 60 * 1000;
+  // SharpAPI isn't billed per call, so refresh hourly; The Odds API every 6 h to save credits.
+  return (Number.isFinite(h) && h > 0 ? h : sharpApiEnabled() ? 1 : 6) * 60 * 60 * 1000;
 }
 
 export function generateDailyProps(date: string, opts: { force?: boolean } = {}): Promise<void> {
@@ -6919,14 +6929,14 @@ async function refreshDailyProps(date: string, opts: { force?: boolean }) {
   }
   lastPropsAttemptAt = Date.now();
 
-  const apiKey = process.env.ODDS_API_KEY;
-  if (!apiKey) {
-    console.log("[Props] No ODDS_API_KEY set; skipping prop refresh (no sportsbook lines available)");
+  const useSharp = sharpApiEnabled();
+  if (!process.env.ODDS_API_KEY && !useSharp) {
+    console.log("[Props] No SHARPAPI_KEY or ODDS_API_KEY set; skipping prop refresh (no sportsbook lines available)");
     await storage.clearPropsByDate(date);
     return;
   }
 
-  console.log("[Props] Fetching sportsbook player props from The Odds API...");
+  console.log(`[Props] Fetching sportsbook player props from ${useSharp ? "SharpAPI" : "The Odds API"}...`);
   const allProps: InsertProp[] = [];
 
   // Per-sport name -> DK team map, used to tag each player with his real team.
@@ -6982,7 +6992,7 @@ async function refreshDailyProps(date: string, opts: { force?: boolean }) {
       }
       console.log(`[Props] Got ${apiProps.length} sportsbook props for ${sport}`);
     } catch (err) {
-      console.error(`[Props] Error fetching ${sport} from Odds API:`, err);
+      console.error(`[Props] Error fetching ${sport} props:`, err);
     }
   }
 

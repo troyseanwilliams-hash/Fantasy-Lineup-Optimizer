@@ -15,6 +15,11 @@
 //   - scheduled runs are paced: (credits left − floor) ÷ days left in the month
 //     per day (set ODDS_PROPS_PACING=0 to turn off)
 //   - no-op when ODDS_API_KEY is missing. The /events listing is free.
+//
+// When SHARPAPI_KEY is set, SharpAPI (server/sharpapi.ts) is used instead: one
+// paged pull per sport covers every game, with no credit budget to manage.
+
+import { fetchSharpPropEvents, getSharpApiStatus, sharpApiEnabled } from "./sharpapi";
 
 const ODDS_API_BASE = "https://api.the-odds-api.com/v4";
 const FETCH_TIMEOUT_MS = 12_000;
@@ -248,10 +253,52 @@ export interface PropFeedRunResult {
  * Refresh one sport's prop feed. Never throws. `force` bypasses the per-sport
  * 60-minute gate (still honours per-event TTLs and the quota floor).
  */
+/** SharpAPI path: one pull per sport, parsed with the same parser as The Odds API. */
+async function refreshSharpPropFeed(S: string, opts: { force?: boolean }, result: PropFeedRunResult): Promise<PropFeedRunResult> {
+  const refreshMs = envInt("ODDS_PROPS_REFRESH_MIN", 60) * 60 * 1000;
+  const feed = feeds.get(S) ?? { players: new Map(), events: new Map(), lastRunAt: 0 };
+  feeds.set(S, feed);
+  // Forced pre-lock runs may refresh after 20 minutes; scheduled ones hourly.
+  const gate = opts.force ? Math.min(refreshMs, 20 * 60 * 1000) : refreshMs;
+  if (Date.now() - feed.lastRunAt < gate) {
+    return { ...result, players: feed.players.size, skipped: "refreshed recently" };
+  }
+  feed.lastRunAt = Date.now();
+  const now = Date.now();
+  const horizon = now + 36 * 60 * 60 * 1000;
+  const events = (await fetchSharpPropEvents(S)).filter(e => {
+    const t = Date.parse(e.commence_time);
+    return Number.isFinite(t) && t > now && t <= horizon;
+  });
+  result.eventsListed = events.length;
+  for (const ev of events) {
+    const parsed = parseEventOdds(ev);
+    if (!parsed) continue;
+    result.eventsFetched++;
+    for (const [k, v] of feed.players) if (v.eventId === parsed.meta.id) feed.players.delete(k);
+    for (const pl of parsed.players) feed.players.set(pl.normName, pl);
+    // Keep a moneyline win probability fetched earlier; SharpAPI pulls props only.
+    const prev = feed.events.get(parsed.meta.id);
+    feed.events.set(parsed.meta.id, prev?.homeWinProb != null
+      ? { ...parsed.meta, homeWinProb: prev.homeWinProb, awayWinProb: prev.awayWinProb }
+      : parsed.meta);
+  }
+  for (const [id, ev] of feed.events) {
+    if (Date.parse(ev.commenceTime) < now - 6 * 60 * 60 * 1000) {
+      feed.events.delete(id);
+      for (const [k, v] of feed.players) if (v.eventId === id) feed.players.delete(k);
+    }
+  }
+  result.players = feed.players.size;
+  console.log(`[PropFeed] ${S} via SharpAPI: ${result.eventsFetched} events, ${result.players} players cached`);
+  return result;
+}
+
 export async function refreshPropFeed(sport: string, opts: { force?: boolean } = {}): Promise<PropFeedRunResult> {
   const S = sport.toUpperCase();
   const result: PropFeedRunResult = { sport: S, eventsListed: 0, eventsFetched: 0, players: 0, remaining: lastRemaining };
   try {
+    if (sharpApiEnabled() && PROP_SPORT_KEYS[S]) return await refreshSharpPropFeed(S, opts, result);
     const apiKey = process.env.ODDS_API_KEY;
     const sportKey = PROP_SPORT_KEYS[S];
     if (!apiKey) return { ...result, skipped: "no ODDS_API_KEY" };
@@ -354,7 +401,7 @@ const preLockDone = new Set<string>();
 export async function runScheduledPropRefresh(
   slates: Array<{ id: number; sport: string; platform?: string | null; isMain?: boolean | null; isActive?: boolean | null; startTime: Date | string }>,
 ): Promise<PropFeedRunResult[]> {
-  if (!process.env.ODDS_API_KEY) return [];
+  if (!process.env.ODDS_API_KEY && !sharpApiEnabled()) return [];
   const out: PropFeedRunResult[] = [];
   const now = Date.now();
   for (const sport of Object.keys(PROP_SPORT_KEYS)) {
@@ -380,6 +427,8 @@ export function getPropFeed(sport: string): { players: Map<string, PlayerPropLin
 
 export function getPropFeedStatus() {
   return {
+    source: sharpApiEnabled() ? "sharpapi" : "the-odds-api",
+    sharpApi: getSharpApiStatus(),
     remaining: lastRemaining,
     sports: [...feeds.entries()].map(([sport, f]) => ({
       sport,

@@ -1,3 +1,5 @@
+import { fetchSharpPropEvents, sharpApiEnabled } from "./sharpapi";
+
 const ODDS_API_BASE = "https://api.the-odds-api.com/v4";
 
 const SPORT_KEY_MAP: Record<string, string> = {
@@ -142,10 +144,20 @@ export async function getEventPlayerProps(
 
   const data = await fetchJson<OddsEventWithOdds>(url);
   if (!data || !data.bookmakers || data.bookmakers.length === 0) return [];
+  return propsFromBookmakers(sport, data.bookmakers, homeTeam, awayTeam, commenceTime);
+}
 
+/** Ranks one event's bookmaker quotes into Prop Bets rows. Shared by The Odds API and SharpAPI paths. */
+function propsFromBookmakers(
+  sport: string,
+  bookmakers: OddsBookmaker[],
+  homeTeam: string,
+  awayTeam: string,
+  commenceTime: string,
+): ParsedProp[] {
   const homeAbbr = abbreviateTeam(homeTeam);
   const awayAbbr = abbreviateTeam(awayTeam);
-  return rankPropPicks(data.bookmakers).map(r => ({
+  return rankPropPicks(bookmakers).map(r => ({
     sport,
     playerName: r.playerName,
     // Team is unknown from the odds feed alone; fetchAllPropsForSport
@@ -336,7 +348,36 @@ export function normalizePropPlayerName(name: string): string {
     .trim();
 }
 
+function resolveTeams(props: ParsedProp[], homeTeam: string, awayTeam: string, playerTeamMap?: Map<string, string>): void {
+  const homeAbbr = abbreviateTeam(homeTeam);
+  const awayAbbr = abbreviateTeam(awayTeam);
+  for (const prop of props) {
+    const knownTeam = playerTeamMap?.get(normalizePropPlayerName(prop.playerName));
+    if (knownTeam) {
+      prop.team = knownTeam;
+      prop.opponent = knownTeam === homeAbbr ? awayAbbr : knownTeam === awayAbbr ? homeAbbr : "";
+    }
+    // Unresolved players keep team "" and the matchup in gameInfo.
+  }
+}
+
+/** SharpAPI path: one paged pull per league covers every upcoming game, at no per-event cost. */
+async function fetchAllSharpPropsForSport(sport: string, maxEvents: number, playerTeamMap?: Map<string, string>): Promise<ParsedProp[]> {
+  const events = (await fetchSharpPropEvents(sport))
+    .sort((a, b) => Date.parse(a.commence_time) - Date.parse(b.commence_time))
+    .slice(0, Math.max(maxEvents, 15));
+  const allProps: ParsedProp[] = [];
+  for (const ev of events) {
+    const props = propsFromBookmakers(sport, ev.bookmakers as OddsBookmaker[], ev.home_team, ev.away_team, ev.commence_time);
+    resolveTeams(props, ev.home_team, ev.away_team, playerTeamMap);
+    allProps.push(...props);
+  }
+  console.log(`[SharpAPI] ${sport}: ${allProps.length} props from ${events.length} event(s)`);
+  return allProps;
+}
+
 export async function fetchAllPropsForSport(sport: string, maxEvents: number = 3, playerTeamMap?: Map<string, string>): Promise<ParsedProp[]> {
+  if (sharpApiEnabled()) return fetchAllSharpPropsForSport(sport, maxEvents, playerTeamMap);
   const events = await getEvents(sport);
   if (events.length === 0) {
     console.log(`[OddsAPI] No events found for ${sport}`);
@@ -359,16 +400,7 @@ export async function fetchAllPropsForSport(sport: string, maxEvents: number = 3
   for (const event of upcomingEvents) {
     try {
       const props = await getEventPlayerProps(sport, event.id, event.home_team, event.away_team, event.commence_time);
-      const homeAbbr = abbreviateTeam(event.home_team);
-      const awayAbbr = abbreviateTeam(event.away_team);
-      for (const prop of props) {
-        const knownTeam = playerTeamMap?.get(normalizePropPlayerName(prop.playerName));
-        if (knownTeam) {
-          prop.team = knownTeam;
-          prop.opponent = knownTeam === homeAbbr ? awayAbbr : knownTeam === awayAbbr ? homeAbbr : "";
-        }
-        // Unresolved players keep team "" and the matchup in gameInfo.
-      }
+      resolveTeams(props, event.home_team, event.away_team, playerTeamMap);
       allProps.push(...props);
       console.log(`[OddsAPI] Got ${props.length} props from ${event.away_team} @ ${event.home_team}`);
       // The Odds API returns 429 when requests arrive too fast.
