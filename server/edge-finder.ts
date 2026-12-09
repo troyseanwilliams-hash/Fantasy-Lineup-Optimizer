@@ -1,7 +1,8 @@
 import type { Express, Request } from "express";
+import { fetchSharpPlayerProps, sharpApiEnabled, sharpRowsToEvents } from "./sharpapi";
 
 /**
- * Edge Finder (beta): flags PrizePicks lines that look mispriced versus no-vig sportsbook prices.
+ * Edge Finder (beta): flags pick'em lines (Underdog, optionally PrizePicks) that look mispriced versus no-vig sportsbook prices.
  * Self-contained so a failure here can never affect the rest of the site.
  * Probabilities are a Poisson approximation and are NOT validated yet; the API labels results as beta.
  * Odds API terms forbid redistributing raw odds as a data product. While in admin test mode the response includes per-book lines
@@ -12,7 +13,7 @@ import type { Express, Request } from "express";
 export type EdgeSport = "NBA" | "NHL";
 export type EdgeTier = "guest" | "free" | "star" | "pro";
 
-export interface PPLine { id: string; sport: EdgeSport; player: string; team: string; stat: string; line: number; oddsType: string; startTime: string }
+export interface PPLine { id: string; sport: EdgeSport; player: string; team: string; stat: string; line: number; oddsType: string; startTime: string; /** Pick'em app; defaults to PrizePicks. */ site?: string }
 export interface BookProp { sport: EdgeSport; player: string; stat: string; point: number; overPrice: number; underPrice: number; startTime: string; book?: string; kind?: "sportsbook" | "dfs" }
 export interface BookLine { book: string; point: number; overPrice: number; underPrice: number }
 export interface EdgeResult {
@@ -43,7 +44,9 @@ const MARKETS: Record<EdgeSport, Record<string, string>> = {
 };
 const PP_STAT: Record<string, string> = { "points": "points", "rebounds": "rebounds", "assists": "assists", "3-pt made": "threes", "pts+rebs+asts": "pra", "shots on goal": "shots" };
 
-export const EDGE_CONFIG = { minWinChance: 0.58, minBookEv: 0.03, maxLineGap: 3, maxHoursAhead: 24, maxEvents: 8, windowsET: [11, 15, 18], maxRefreshesPerDay: 4, retryAfterFailMs: 30 * 60 * 1000, manualMinGapMs: 10 * 60 * 1000, creditReserve: 200, maxResults: 25 };
+export const EDGE_CONFIG = { minWinChance: 0.58, minBookEv: 0.03, maxLineGap: 3, maxHoursAhead: 36, maxEvents: 8, windowsET: [11, 15, 18], maxRefreshesPerDay: 4, retryAfterFailMs: 30 * 60 * 1000, manualMinGapMs: 10 * 60 * 1000, creditReserve: 200, maxResults: 25 };
+/** More raw hits than this in one refresh means a matching or feed bug. */
+export const EDGE_FLOOD_LIMIT = 150;
 export const TIER_LIMIT: Record<EdgeTier, number> = { guest: 0, free: 1, star: 5, pro: 25 };
 
 export function normalizeName(name: string): string {
@@ -132,8 +135,9 @@ export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_
   }
   for (const l of pp) {
     if (l.oddsType !== "standard") continue;
-    if (have.has(`${l.sport}|${normalizeName(l.player)}|${l.stat}|prizepicks`)) continue;
-    targets.push({ site: "PrizePicks", player: l.player, team: l.team, stat: l.stat, line: l.line, startTime: l.startTime, sport: l.sport });
+    const site = l.site ?? "PrizePicks";
+    if (have.has(`${l.sport}|${normalizeName(l.player)}|${l.stat}|${site.toLowerCase()}`)) continue;
+    targets.push({ site, player: l.player, team: l.team, stat: l.stat, line: l.line, startTime: l.startTime, sport: l.sport });
   }
   const teamOf = new Map<string, string>();
   for (const l of pp) teamOf.set(`${l.sport}|${normalizeName(l.player)}`, l.team);
@@ -181,7 +185,7 @@ export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_
 
   // Sportsbook price value: each book's price vs the consensus of the OTHER books.
   const value: EdgeResult[] = [];
-  for (const g of groups.values()) {
+  for (const g of Array.from(groups.values())) {
     if (g.length < 4) continue; // need 3+ other books for a meaningful consensus
     for (const b of g) {
       const hours = (new Date(b.startTime).getTime() - now.getTime()) / 3_600_000;
@@ -210,7 +214,7 @@ export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_
       });
     }
   }
-  const all = [...[...playsByKey.values()].filter((r) => r.winChance >= cfg.minWinChance), ...value];
+  const all = [...Array.from(playsByKey.values()).filter((r) => r.winChance >= cfg.minWinChance), ...value];
   return all.sort((a, z) => z.edgePts - a.edgePts).slice(0, cfg.maxResults);
 }
 
@@ -246,7 +250,7 @@ export function parseEventOdds(sport: EdgeSport, startTime: string, payload: any
       slots.set(`${o.description}|${o.point}`, s);
     }
     const bookName = String(bm.title ?? bm.key ?? "Book");
-    for (const [k, v] of slots) {
+    for (const [k, v] of Array.from(slots)) {
       const ref = v.over ?? v.under;
       if (!ref) continue;
       if (!dfs && !(v.over && v.under)) continue; // sportsbooks need a two-way price; DFS apps only need the line
@@ -257,7 +261,71 @@ export function parseEventOdds(sport: EdgeSport, startTime: string, payload: any
       if (!cur || dist(row) < dist(cur)) best.set(key, row);
     }
   }
-  return [...best.values()];
+  return Array.from(best.values());
+}
+
+/** Underdog stat keys we can price against sportsbooks. */
+const UD_STAT: Record<string, string> = { points: "points", rebounds: "rebounds", assists: "assists", three_points_made: "threes", pts_rebs_asts: "pra", shots: "shots" };
+
+/** Parses Underdog's public pick'em board (api.underdogfantasy.com/v1/over_under_lines). Pure; exported for tests. */
+export function parseUnderdogLines(sport: EdgeSport, data: any): PPLine[] {
+  const players = new Map<string, any>();
+  for (const p of data?.players ?? []) players.set(p.id, p);
+  const apps = new Map<string, any>();
+  for (const a of data?.appearances ?? []) apps.set(a.id, a);
+  const games = new Map<string, any>();
+  for (const g of [...(data?.games ?? []), ...(data?.solo_games ?? [])]) games.set(String(g.id), g);
+  const out: PPLine[] = [];
+  for (const l of data?.over_under_lines ?? []) {
+    if (l?.status !== "active" || l.live_event) continue;
+    const as = l.over_under?.appearance_stat;
+    const stat = UD_STAT[String(as?.stat ?? "")];
+    const app = apps.get(as?.appearance_id);
+    const pl = app && players.get(app.player_id);
+    const game = app && games.get(String(app.match_id));
+    const line = parseFloat(l.stat_value);
+    if (!stat || !pl || pl.sport_id !== sport || !game?.scheduled_at || !Number.isFinite(line)) continue;
+    if (game.status && game.status !== "scheduled") continue;
+    out.push({
+      id: `ud-${l.id}`, sport, player: `${pl.first_name ?? ""} ${pl.last_name ?? ""}`.trim(), team: "", stat, line,
+      // Underdog marks boosted/discounted lines with a non-"balanced" type; treat only balanced ones as standard.
+      oddsType: l.line_type === "balanced" ? "standard" : String(l.line_type ?? "other"),
+      startTime: game.scheduled_at, site: "Underdog",
+    });
+  }
+  return out;
+}
+
+let udCache: { at: number; data: any } | null = null;
+let udInflight: Promise<any> | null = null;
+async function loadUnderdogBoard(): Promise<any> {
+  if (udCache && Date.now() - udCache.at < 5 * 60_000) return udCache.data;
+  if (!udInflight) {
+    udInflight = (async () => {
+      const res = await fetch("https://api.underdogfantasy.com/v1/over_under_lines", {
+        headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) throw new Error(`Underdog ${res.status}`);
+      const data = await res.json();
+      udCache = { at: Date.now(), data };
+      return data;
+    })().finally(() => { udInflight = null; });
+  }
+  return udInflight;
+}
+async function loadUnderdogLines(sport: EdgeSport): Promise<PPLine[]> {
+  return parseUnderdogLines(sport, await loadUnderdogBoard());
+}
+
+/** Sportsbook props from SharpAPI (DraftKings + FanDuel on the free plan), in the same shape as the Odds API path. */
+async function loadSharpBookProps(sport: EdgeSport): Promise<BookProp[]> {
+  const rows = await fetchSharpPlayerProps(sport);
+  const out: BookProp[] = [];
+  for (const ev of sharpRowsToEvents(rows)) {
+    if (!ev.commence_time) continue;
+    out.push(...parseEventOdds(sport, ev.commence_time, ev));
+  }
+  return out;
 }
 
 async function loadPPLines(sport: EdgeSport): Promise<PPLine[]> {
@@ -270,6 +338,13 @@ async function loadPPLines(sport: EdgeSport): Promise<PPLine[]> {
 }
 
 async function loadBookProps(sport: EdgeSport): Promise<BookProp[]> {
+  // SharpAPI first (free); The Odds API only when SharpAPI is not configured or returns nothing.
+  if (sharpApiEnabled()) {
+    try {
+      const rows = await loadSharpBookProps(sport);
+      if (rows.length) return rows;
+    } catch (err) { console.warn(`[EdgeFinder] SharpAPI unavailable: ${(err as Error).message}`); }
+  }
   const key = process.env.ODDS_API_KEY;
   if (!key) return [];
   const evRes = await fetch(`${ODDS_BASE}/sports/${SPORT_KEY[sport]}/events?apiKey=${key}`, { signal: AbortSignal.timeout(15000) });
@@ -336,13 +411,18 @@ export function registerEdgeFinder(app: Express, deps: EdgeDeps): void {
   // PrizePicks lines come from The Odds API's DFS feed (us_dfs). Calling PrizePicks directly is off by default:
   // it is unofficial, rate limited and often blocks server IPs (403/429). Set EDGE_DIRECT_PRIZEPICKS=1 to add it
   // as an extra source. A failure there never fails a refresh.
-  const direct = deps.loadLines ?? (process.env.EDGE_DIRECT_PRIZEPICKS === "1" ? loadPPLines : async () => [] as PPLine[]);
-  const loadLines = async (sport: EdgeSport): Promise<PPLine[]> => {
-    try { return await direct(sport); } catch (err) { console.warn(`[EdgeFinder] direct PrizePicks unavailable: ${(err as Error).message}`); return []; }
+  // Underdog's public board is on by default (EDGE_UNDERDOG=0 turns it off); it answers server requests, PrizePicks does not.
+  const safe = (name: string, fn: (s: EdgeSport) => Promise<PPLine[]>) => async (sport: EdgeSport): Promise<PPLine[]> => {
+    try { return await fn(sport); } catch (err) { console.warn(`[EdgeFinder] ${name} unavailable: ${(err as Error).message}`); return []; }
   };
+  const sources: Array<(s: EdgeSport) => Promise<PPLine[]>> = deps.loadLines ? [safe("lines", deps.loadLines)] : [
+    ...(process.env.EDGE_UNDERDOG === "0" ? [] : [safe("Underdog", loadUnderdogLines)]),
+    ...(process.env.EDGE_DIRECT_PRIZEPICKS === "1" ? [safe("PrizePicks", loadPPLines)] : []),
+  ];
+  const loadLines = async (sport: EdgeSport): Promise<PPLine[]> => (await Promise.all(sources.map((f) => f(sport)))).flat();
   const loadProps = deps.loadProps ?? loadBookProps;
   const now = deps.now ?? (() => new Date());
-  const cache = new Map<EdgeSport, { at: number; edges: EdgeResult[]; ok: boolean }>();
+  const cache = new Map<EdgeSport, { at: number; edges: EdgeResult[]; ok: boolean; lines?: number; props?: number }>();
   const inflight = new Map<EdgeSport, Promise<void>>();
   const used = new Map<string, number>(); // `${sport}|${ET date}` -> refreshes spent
 
@@ -353,10 +433,11 @@ export function registerEdgeFinder(app: Express, deps: EdgeDeps): void {
     used.set(k, (used.get(k) ?? 0) + 1);
     try {
       const [lines, props] = await Promise.all([loadLines(sport), loadProps(sport)]);
-      const edges = props.length ? findEdges(lines, props, now()) : [];
+      const all = props.length ? findEdges(lines, props, now(), { ...EDGE_CONFIG, maxResults: Number.POSITIVE_INFINITY }) : [];
       // Flood guard: this many hits at once means a matching or feed bug, so show nothing.
-      const safe = edges.length >= EDGE_CONFIG.maxResults ? [] : edges;
-      cache.set(sport, { at: now().getTime(), edges: safe, ok: true });
+      const edges = all.length > EDGE_FLOOD_LIMIT ? [] : all.slice(0, EDGE_CONFIG.maxResults);
+      if (all.length > EDGE_FLOOD_LIMIT) console.warn(`[EdgeFinder] ${sport}: ${all.length} edges looks like a feed bug; showing none`);
+      cache.set(sport, { at: now().getTime(), edges, ok: true, lines: lines.length, props: props.length });
     } catch (err) {
       console.error(`[EdgeFinder] ${sport} refresh failed: ${(err as Error).message}`);
       const prev = cache.get(sport);
@@ -387,7 +468,7 @@ export function registerEdgeFinder(app: Express, deps: EdgeDeps): void {
       res.json({
         beta: true,
         notice: "Beta: win chances are model estimates, not guarantees. Informational only. 18+. Gamble responsibly.",
-        sport, tier, feedOk: cur?.ok ?? false,
+        sport, tier, feedOk: cur?.ok ?? false, pickemLines: cur?.lines ?? 0, bookLines: cur?.props ?? 0,
         lastUpdated: cur ? new Date(cur.at).toISOString() : null,
         refreshesToday: usedToday(sport), refreshCap: EDGE_CONFIG.maxRefreshesPerDay,
         total: edges.length, lockedCount: Math.max(0, edges.length - limit),

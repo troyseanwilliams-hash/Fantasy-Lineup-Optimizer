@@ -241,3 +241,26 @@ for (const fixedCaptain of [false, true]) {
     assert.equal((solver.Solve(model) as any).feasible, false);
   });
 }
+test("rotateStackAlternative cycles through stacks and skips dead ones", async () => {
+  const { rotateStackAlternative } = await import("../server/sim-game-stacks");
+  const alts: SimStackAlternative[] = [{ kind: "game", gameKey: "BUF-HOU" }, { kind: "game", gameKey: "DET-NO" }, { kind: "players", playerIds: [1, 4] }];
+  assert.deepEqual([0, 1, 2, 3].map(i => rotateStackAlternative(alts, i)!.index), [0, 1, 2, 0]);
+  assert.deepEqual([0, 1, 2].map(i => rotateStackAlternative(alts, i, new Set([1]))!.index), [0, 2, 0]);
+  assert.equal(rotateStackAlternative(alts, 0, new Set([0, 1])), null);
+  assert.equal(rotateStackAlternative(alts.slice(0, 1), 0), null);
+});
+
+test("interleaveByStack spreads ranked candidates across stacks, keeping order within each", async () => {
+  const { interleaveByStack } = await import("../server/sim-game-stacks");
+  const ranked = [{ id: "a1", s: 0 }, { id: "a2", s: 0 }, { id: "a3", s: 0 }, { id: "b1", s: 1 }, { id: "x", s: undefined }, { id: "b2", s: 1 }];
+  assert.deepEqual(interleaveByStack(ranked, c => c.s).map(c => c.id), ["a1", "b1", "x", "a2", "b2", "a3"]);
+  const single = [{ id: "a1", s: 0 }, { id: "a2", s: 0 }];
+  assert.deepEqual(interleaveByStack(single, c => c.s), single);
+});
+
+test("a rotated single stack still forces QB + catcher + bring-back from that game", () => {
+  const result = solveLineup(pool, { ...base, stackGameKeys: ["BUF-HOU"], stackAlternatives: [{ kind: "game", gameKey: "BUF-HOU" }] } as any, "NFL", "draftkings");
+  assert.ok(!result.error, result.error);
+  const qb = result.lineup.find(p => p.position === "QB")!;
+  assert.equal(stackGameKey(qb.gameInfo), "BUF-HOU"); // DET-NO projects higher, so only the forced stack explains this
+});

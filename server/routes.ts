@@ -32,13 +32,15 @@ import { type OptimizationConstraints, type ProOptimizationConstraints, type Pla
 import { fetchAllSportsLiveData, fetchPlayerStatusUpdates, mapDKStatus, fetchLivePlayerStatuses, fetchAvailableDKSlates, fetchAvailableDKShowdowns, fetchDKSlateByDraftGroup, fetchDraftables, isPlayerConfirmedStarter, parseEasternTime, getEasternToday, resolveDKContestDraftGroups, isClassicDKDraftGroup, type DKContestIdentityResult } from "./balldontlie";
 import { fetchAllPropsForSport, normalizePropPlayerName, type ParsedProp } from "./odds-api";
 import { sharpApiEnabled } from "./sharpapi";
+import { isTopPick, normalizePropTier, selectPropsForTier } from "@shared/prop-picks";
 import { getLiveScores, getAllLiveScores, fetchESPNStarters } from "./espn-scores";
 import { fetchBDLStats, normalizeName } from "./balldontlie-stats";
 import { refreshRecentlyPlayed, getRecentlyPlayedCache, normalizePlayerName } from "./espn-activity";
 import { calculateOwnership, computeOwnershipForPlayers, type ContestType } from "./ownership-engine";
 import { getCachedSignals, getScoutStatus, refreshAll, forceRefreshAll, secondsUntilRefresh, triggerLazyRefreshIfStale } from "./ai-scout";
 import { runSimulations, detectStack, scoreLineupsAcrossSims } from "./simulation-engine";
-import { addSimGameStacks, addSimStackAlternatives, stackGameKey as getStackGameKey, type SimStackAlternative } from "./sim-game-stacks";
+import { addSimGameStacks, addSimStackAlternatives, interleaveByStack, rotateStackAlternative, stackGameKey as getStackGameKey, type SimStackAlternative } from "./sim-game-stacks";
+import { nflGameKey } from "./nfl-team";
 import { addNFLQuarterbackStacks } from "./nfl-qb-stacks";
 import { generateNflPortfolio as generateNflPortfolioEngine, addNflPortfolioConstraints, regenerationNflSettings } from "./nfl-portfolio";
 import { validateClassicEvidence } from "./nfl-classic-readiness";
@@ -169,7 +171,9 @@ function normalizeStackGameKey(value: string | null | undefined): string | null 
   if (!value) return null;
   const parts = value.trim().toUpperCase().split("-");
   if (parts.length !== 2 || parts.some(part => !/^[A-Z0-9]+$/.test(part))) return null;
-  return parts.sort().join("-");
+  // Same team aliasing as the slate's own keys (LA -> LAR, JAC -> JAX, ...), so a key
+  // built from player.team still matches the key built from gameInfo.
+  return nflGameKey(parts[0], parts[1]) || null;
 }
 
 function isClassicSlate(slate: Slate): boolean {
@@ -5976,6 +5980,31 @@ export async function registerRoutes(
       }, input.lineupCount);
       const simCandidateDeadline = solverDeadline - 5000;
       const simSearchConstraints = () => simExposureSearch(simConstraintsBase, lpSimPool.map(p => p.id), lineupMap.values());
+      // With several saved stacks, rotate which one each solve must use so every stack
+      // gets candidates; a stack that keeps failing on its own is dropped from rotation.
+      let simSolveAttempt = 0;
+      const deadStacks = new Set<number>();
+      const stackFailures = new Map<number, number>();
+      const solveSimCandidate = (simPool: Player[]) => {
+        const constraints = simSearchConstraints();
+        const rotated = rotateStackAlternative(stackAlternatives, simSolveAttempt++, deadStacks);
+        if (!rotated) {
+          return solveLineup(simPool, constraints, sport, platform, undefined, { deadline: simCandidateDeadline, timeoutMs: 2_000 });
+        }
+        const result = solveLineup(simPool, {
+          ...constraints,
+          stackAlternatives: [rotated.alternative],
+          stackGameKeys: rotated.alternative.kind === "game" && rotated.alternative.gameKey ? [rotated.alternative.gameKey] : [],
+        } as typeof constraints, sport, platform, undefined, { deadline: simCandidateDeadline, timeoutMs: 2_000 });
+        if (!result.timedOut && (result.error || result.lineup.length === 0)) {
+          const fails = (stackFailures.get(rotated.index) ?? 0) + 1;
+          stackFailures.set(rotated.index, fails);
+          if (fails >= 3) deadStacks.add(rotated.index);
+        } else if (!result.error && result.lineup.length) {
+          stackFailures.set(rotated.index, 0);
+        }
+        return { ...result, stackChoiceIndex: result.error ? result.stackChoiceIndex : rotated.index };
+      };
       // Seed the search with the deterministic objective before simulated
       // perturbations. A bounded solve is best-found, not a proof of optimality.
       if (!input.nflPortfolio?.enabled && Date.now() < simCandidateDeadline) {
@@ -6036,14 +6065,7 @@ export async function registerRoutes(
         });
         await yieldToEventLoop();
         calibrationAttempts++;
-        const result = solveLineup(
-          simPool,
-          simSearchConstraints(),
-          sport,
-          platform,
-          undefined,
-          { deadline: simCandidateDeadline, timeoutMs: 2_000 },
-        );
+        const result = solveSimCandidate(simPool);
         if (result.timedOut) simTimedOut = true;
         if (result.error || result.lineup.length === 0) continue;
         const key = result.lineup.map((p: Player) => p.id).sort().join(",");
@@ -6079,14 +6101,7 @@ export async function registerRoutes(
             return { ...p, projectedPoints: Math.max(0, simProj + noise).toString() };
           });
           await yieldToEventLoop();
-          const result = solveLineup(
-            simPool,
-            simSearchConstraints(),
-            sport,
-            platform,
-            undefined,
-            { deadline: simCandidateDeadline, timeoutMs: 2_000 },
-          );
+          const result = solveSimCandidate(simPool);
           if (result.timedOut) simTimedOut = true;
           if (result.error || result.lineup.length === 0) continue;
           const key = result.lineup.map((p: Player) => p.id).sort().join(",");
@@ -6127,14 +6142,7 @@ export async function registerRoutes(
           return { ...p, projectedPoints: Math.max(0, simProj + noise).toString() };
         });
         await yieldToEventLoop();
-        const result = solveLineup(
-          simPool,
-          simSearchConstraints(),
-          sport,
-          platform,
-          undefined,
-          { deadline: simCandidateDeadline, timeoutMs: 2_000 },
-        );
+        const result = solveSimCandidate(simPool);
         if (result.timedOut) simTimedOut = true;
         if (result.error || result.lineup.length === 0) continue;
         const key = result.lineup.map((p: Player) => p.id).sort().join(",");
@@ -6275,7 +6283,14 @@ export async function registerRoutes(
       const simDeterministicTotals = uniqueLineups.map(candidate => projectionTotal(candidate.lineup, pool));
       const simBaseline = Math.max(0, ...simDeterministicTotals);
       const simQualityFloor = qualityFloor(simBaseline, input.projectedPointsFloor);
-      const qualifiedSimLineups = uniqueLineups.filter((candidate, index) => simDeterministicTotals[index] >= simQualityFloor);
+      const qualifiedByScore = uniqueLineups.filter((candidate, index) => simDeterministicTotals[index] >= simQualityFloor);
+      // Several saved stacks: spread the batch across them instead of letting the top-scoring stack take it all.
+      const qualifiedSimLineups = !nflPortfolioReport && stackAlternatives.length > 1
+        ? interleaveByStack(qualifiedByScore, candidate => {
+          const index = candidate.stackChoice ? stackAlternatives.indexOf(candidate.stackChoice) : -1;
+          return index >= 0 ? index : undefined;
+        })
+        : qualifiedByScore;
       const selected = selectExposureLineups(qualifiedSimLineups, c => c.lineup.map(p => p.id), {
         globalMaxExposure: input.globalMaxExposure, globalMinExposure: input.globalMinExposure,
         lockedPlayerIds: input.lockedPlayerIds,
@@ -6646,44 +6661,19 @@ export async function registerRoutes(
       tier = propsUser?.isAdmin ? "pro" : (sub?.tier || "free");
     }
 
-    const maxPerSport = !isAuthenticated ? 0 : tier === "pro" ? 15 : tier === "star" ? 5 : 2;
-
-    const propsBySport: Record<string, typeof sorted> = {};
-    for (const prop of sorted) {
-      if (!propsBySport[prop.sport]) propsBySport[prop.sport] = [];
-      propsBySport[prop.sport].push(prop);
-    }
-
-    if (!isAuthenticated) {
-      const freeProps: typeof sorted = [];
-      for (const sportKey of Object.keys(propsBySport)) {
-        const sportProps = propsBySport[sportKey];
-        if (sportProps.length > 0) {
-          freeProps.push(sportProps[0]);
-        }
-      }
-      const lockedCount = sorted.length - freeProps.length;
-      return res.json({ props: freeProps, tier: "guest", totalCount: sorted.length, lockedCount, maxPerSport: 1, refreshing });
-    }
-
-    if (tier === "pro") {
-      const limitedProps: typeof sorted = [];
-      for (const sportKey of Object.keys(propsBySport)) {
-        limitedProps.push(...propsBySport[sportKey].slice(0, maxPerSport));
-      }
-      return res.json({ props: limitedProps, tier, totalCount: sorted.length, maxPerSport, refreshing });
-    }
-
-    const visibleProps: typeof sorted = [];
-    let lockedCount = 0;
-    for (const sportKey of Object.keys(propsBySport)) {
-      const sportProps = propsBySport[sportKey];
-      // Already sorted best value first.
-      visibleProps.push(...sportProps.slice(0, maxPerSport));
-      lockedCount += Math.max(0, sportProps.length - maxPerSport);
-    }
-
-    res.json({ props: visibleProps, tier, totalCount: sorted.length, lockedCount, maxPerSport, refreshing });
+    // Top Picks and per-plan visibility: shared/prop-picks.ts.
+    const propTier = normalizePropTier(tier, isAuthenticated);
+    const tiered = selectPropsForTier(sorted, propTier);
+    res.json({
+      props: tiered.props,
+      tier: propTier,
+      totalCount: sorted.length,
+      lockedCount: tiered.lockedCount,
+      lockedTopPicks: tiered.lockedTopPicks,
+      topPickCount: sorted.filter(p => isTopPick(p.edge, p.bookCount)).length,
+      maxPerSport: tiered.maxPerSport,
+      refreshing,
+    });
   });
 
   app.get("/api/active-sports", async (req, res) => {

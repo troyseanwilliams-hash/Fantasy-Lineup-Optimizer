@@ -10,6 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { usePageMeta } from "@/hooks/use-page-meta";
+import { ACTIVE_SPORTS } from "@shared/platform-config";
+
+/** Configuration stays editable until 3h after the last game starts; this mirrors that for the picker. */
+const SLATE_GRACE_MS = 3 * 60 * 60 * 1000;
+const slateStart = (slate: Slate) => new Date(slate.startTime as unknown as string).getTime() || 0;
+const isUpcomingSlate = (slate: Slate, now: number) => slate.isActive !== false && slateStart(slate) + SLATE_GRACE_MS > now;
 
 type Override = {
   id?: number; playerId: number; customProjection: string | number | null; boostPercent: number;
@@ -61,6 +67,14 @@ export default function PlayerConfiguration() {
   });
   const initialSlate = Number(new URLSearchParams(window.location.search).get("slateId"));
   const [slateId, setSlateId] = useState(Number.isFinite(initialSlate) && initialSlate > 0 ? initialSlate : 0);
+  const [sportFilter, setSportFilter] = useState<string>("");
+  const [showPast, setShowPast] = useState(false);
+  const now = Date.now();
+  // Every active sport, soonest slate first; past slates stay reachable behind a toggle.
+  const sortedSlates = useMemo(() => [...(slates ?? [])]
+    .filter(s => (ACTIVE_SPORTS as string[]).includes(String(s.sport)) || s.id === slateId)
+    .sort((a, b) => slateStart(a) - slateStart(b)), [slates, slateId]);
+  const upcomingCount = (sport: string) => sortedSlates.filter(s => s.sport === sport && isUpcomingSlate(s, now)).length;
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
   const [baseline, setBaseline] = useState<Record<number, Draft>>({});
   const [search, setSearch] = useState("");
@@ -75,13 +89,15 @@ export default function PlayerConfiguration() {
   baselineRef.current = baseline;
 
   useEffect(() => {
-    if (slateId || !slates?.length) return;
-    // Default to the next slate that hasn't started (main slates first), not the oldest one.
-    const now = Date.now();
-    const upcoming = slates.filter(s => s.isActive !== false && new Date(s.startTime).getTime() > now);
-    const pick = upcoming.find(s => s.isMain) ?? upcoming[0] ?? slates.find(s => s.isActive !== false) ?? slates[0];
-    setSlateId(pick.id);
-  }, [slates, slateId]);
+    if (!sortedSlates.length) return;
+    const current = sortedSlates.find(s => s.id === slateId);
+    if (current) { if (!sportFilter) setSportFilter(String(current.sport)); return; }
+    if (slateId) return;
+    // Default to the soonest slate that is still open, whatever the sport.
+    const next = sortedSlates.find(s => isUpcomingSlate(s, Date.now())) ?? sortedSlates[sortedSlates.length - 1];
+    setSlateId(next.id); setSportFilter(String(next.sport));
+  }, [sortedSlates, slateId, sportFilter]);
+  const pickerSlates = sortedSlates.filter(s => s.sport === sportFilter && (showPast || isUpcomingSlate(s, now) || s.id === slateId));
 
   const configQuery = useQuery<Configuration>({
     queryKey: ["/api/player-configuration", slateId],
@@ -131,6 +147,14 @@ export default function PlayerConfiguration() {
     if (dirtyIds.length && !window.confirm("Discard unsaved player changes and switch slates?")) return;
     setSlateId(id); setLocation(`/player-config?slateId=${id}`);
   };
+  const selectSport = (sport: string) => {
+    if (sport === sportFilter) return;
+    const target = sortedSlates.find(s => s.sport === sport && isUpcomingSlate(s, Date.now()))
+      ?? (showPast ? [...sortedSlates].reverse().find(s => s.sport === sport) : undefined);
+    if (!target) { setSportFilter(sport); return; }
+    if (dirtyIds.length && !window.confirm("Discard unsaved player changes and switch slates?")) return;
+    setSportFilter(sport); setSlateId(target.id); setLocation(`/player-config?slateId=${target.id}`);
+  };
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/player-configuration"] });
@@ -172,19 +196,53 @@ export default function PlayerConfiguration() {
     },
     onError: (err: Error) => setError(serverMessage(err)),
   });
+  const draftProblem = (draft: Draft): string | null => {
+    const min = draft.minExposure, max = draft.maxExposure;
+    if ((min !== null && (!Number.isInteger(min) || min < 0 || min > 100)) || (max !== null && (!Number.isInteger(max) || max < 0 || max > 100))) return "Exposure limits must be whole numbers between 0 and 100.";
+    const projection = draft.customProjection === null ? null : Number(draft.customProjection);
+    if (projection !== null && (!Number.isFinite(projection) || projection < 0 || projection > 500)) return "Custom projection must be between 0 and 500.";
+    if ((draft.notes?.length ?? 0) > 200) return "Notes are limited to 200 characters.";
+    if (min !== null && max !== null && min > max) return "Minimum exposure cannot exceed maximum exposure.";
+    if (draft.isExcluded && min !== null && min > 0) return "An excluded player cannot have a positive minimum exposure.";
+    if (draft.isLocked && (draft.isExcluded || (max !== null && max < 100))) return "A locked player cannot be excluded or capped below 100%.";
+    return null;
+  };
   const savePlayer = (player: Player) => {
     const draft = drafts[player.id];
     if (!draft || isReadOnly) return;
-    const min = draft.minExposure, max = draft.maxExposure;
-    if ((min !== null && (!Number.isInteger(min) || min < 0 || min > 100)) || (max !== null && (!Number.isInteger(max) || max < 0 || max > 100))) return setError("Exposure limits must be whole numbers between 0 and 100.");
-    const projection = draft.customProjection === null ? null : Number(draft.customProjection);
-    if (projection !== null && (!Number.isFinite(projection) || projection < 0 || projection > 500)) return setError("Custom projection must be between 0 and 500.");
-    if ((draft.notes?.length ?? 0) > 200) return setError("Notes are limited to 200 characters.");
-    if (min !== null && max !== null && min > max) return setError("Minimum exposure cannot exceed maximum exposure.");
-    if (draft.isExcluded && min !== null && min > 0) return setError("An excluded player cannot have a positive minimum exposure.");
-    if (draft.isLocked && (draft.isExcluded || (max !== null && max < 100))) return setError("A locked player cannot be excluded or capped below 100%.");
+    const problem = draftProblem(draft);
+    if (problem) return setError(`${player.name}: ${problem}`);
     setError(null); saveMutation.mutate({ player, draft, targetSlateId: slateId });
   };
+  const [savingAll, setSavingAll] = useState(false);
+  const saveAll = async () => {
+    if (!config || isReadOnly || !dirtyIds.length) return;
+    const targetSlateId = slateId;
+    const pending = dirtyIds.map(id => ({ player: config.players.find(p => p.id === id), draft: drafts[id] })).filter((x): x is { player: Player; draft: Draft } => !!x.player && !!x.draft);
+    const bad = pending.find(x => draftProblem(x.draft));
+    if (bad) return setError(`${bad.player.name}: ${draftProblem(bad.draft)}`);
+    setError(null); setSavingAll(true);
+    let saved = 0;
+    try {
+      for (const { player, draft } of pending) {
+        const body = { ...draft, customProjection: draft.customProjection === null ? null : Number(draft.customProjection), dkPlayerId: player.draftKingsPlayerId ?? undefined };
+        await apiRequest("PUT", `/api/player-overrides/${targetSlateId}/${player.id}`, body);
+        saved++;
+        if (slateId === targetSlateId) setBaseline(current => ({ ...current, [player.id]: draft }));
+      }
+      toast({ title: `Saved ${saved} player setting${saved === 1 ? "" : "s"}`, description: "These controls will apply to future optimizer and Resim batches." });
+    } catch (err) {
+      setError(`Saved ${saved} of ${pending.length}. ${serverMessage(err as Error)}`);
+    } finally {
+      setSavingAll(false); invalidate();
+    }
+  };
+  useEffect(() => {
+    if (!dirtyIds.length) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirtyIds.length]);
   const undoReset = () => {
     if (!undo) return;
     setDrafts(current => ({ ...current, [undo.player.id]: cleanDraft(undo.player.id, undo.override) }));
@@ -199,7 +257,7 @@ export default function PlayerConfiguration() {
       const exposure = config.exposures[String(player.id)];
       const cap = drafts[player.id]?.maxExposure;
       return (!term || `${player.name} ${player.position} ${player.team}`.toLowerCase().includes(term))
-        && (position === "ALL" || player.position.includes(position)) && (team === "ALL" || player.team === team)
+        && (position === "ALL" || player.position.split("/").includes(position)) && (team === "ALL" || player.team === team)
         && (!overCapOnly || (cap !== null && cap !== undefined && (exposure?.pct ?? 0) > cap));
     }).sort((a, b) => sort === "exposure" ? (config.exposures[String(b.id)]?.pct ?? 0) - (config.exposures[String(a.id)]?.pct ?? 0) : a.name.localeCompare(b.name));
   }, [config, drafts, search, position, team, overCapOnly, sort]);
@@ -221,10 +279,14 @@ export default function PlayerConfiguration() {
           <div><div className="flex items-center gap-2 text-emerald-400"><SlidersHorizontal className="h-4 w-4" /><span className="text-[11px] font-black uppercase tracking-[.18em]">Portfolio controls</span></div>
             <h1 className="mt-2 text-2xl font-black tracking-tight text-white sm:text-3xl">Player Configuration</h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Persistent controls for <span className="font-bold text-slate-200">{config.slate.name}</span>. Per-player caps apply to each new optimizer or Resim batch; saved lineups are never changed retroactively.</p></div>
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center"><label className="text-xs font-bold text-slate-400" htmlFor="slate-picker">Slate</label><select id="slate-picker" value={slateId} onChange={e => selectSlate(Number(e.target.value))} className="h-10 min-w-56 rounded-md border border-slate-700 bg-slate-950 px-3 text-sm font-bold text-slate-100">{slates?.map(s => <option key={s.id} value={s.id}>{s.sport} · {s.name}{s.isActive === false ? " (inactive)" : ""}</option>)}</select></div>
+          <div className="flex flex-col gap-2 lg:items-end">
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Sport">{(ACTIVE_SPORTS as string[]).map(sport => { const count = upcomingCount(sport); return <button key={sport} type="button" role="tab" aria-selected={sportFilter === sport} onClick={() => selectSport(sport)} disabled={count === 0 && !showPast && sportFilter !== sport} title={count === 0 ? `No open ${sport} slates right now` : undefined} data-testid={`player-config-sport-${sport}`} className={`h-8 rounded-full border px-3 text-xs font-black ${sportFilter === sport ? "border-emerald-500 bg-emerald-500 text-slate-950" : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 disabled:cursor-not-allowed disabled:opacity-40"}`}>{sport}<span className={`ml-1.5 ${sportFilter === sport ? "text-slate-900" : "text-slate-500"}`}>{count}</span></button>; })}</div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center"><label className="text-xs font-bold text-slate-400" htmlFor="slate-picker">Slate</label><select id="slate-picker" value={slateId} onChange={e => selectSlate(Number(e.target.value))} className="h-10 min-w-56 rounded-md border border-slate-700 bg-slate-950 px-3 text-sm font-bold text-slate-100">{pickerSlates.length === 0 && <option value={slateId}>No open {sportFilter} slates</option>}{pickerSlates.map(s => <option key={s.id} value={s.id}>{s.name}{isUpcomingSlate(s, now) ? "" : " (past)"}</option>)}</select>
+              <label className="flex items-center gap-2 whitespace-nowrap text-xs font-bold text-slate-400"><Switch checked={showPast} onCheckedChange={setShowPast} aria-label="Show past slates" />Past slates</label></div>
+          </div>
         </div>
         {isReadOnly ? <div className="mt-5 flex gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><span>This slate expired {new Date(config.expiresAt).toLocaleString()}. Its settings are preserved for reference and are read-only; no other slate has been selected.</span></div> :
-          <div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 text-xs sm:grid-cols-3"><div><span className="text-slate-500">Saved lineups</span><strong className="ml-2 text-slate-200">{config.lineupCount}</strong></div><div className="text-slate-400">A stronger global exposure cap still wins.</div><Link href={`/optimizer/${slateId}`} className="font-bold text-emerald-400 hover:text-emerald-300">Open optimizer for this slate</Link></div>}
+          <div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 text-xs sm:grid-cols-3"><div><span className="text-slate-500">Saved lineups</span><strong className="ml-2 text-slate-200">{config.lineupCount}</strong></div><div className="text-slate-400">A stronger global exposure cap still wins.</div><Link href={String((config.slate as any).gameType ?? "Classic").toLowerCase() === "classic" ? `/optimizer/${slateId}` : "/showdown"} className="font-bold text-emerald-400 hover:text-emerald-300">Open optimizer for this slate</Link></div>}
       </header>
       {error && <div role="alert" className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"><span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss error">×</button></div>}
       {undo && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"><span>Reset saved for {undo.player.name}.</span><Button variant="outline" size="sm" onClick={undoReset}>Undo reset</Button></div>}
@@ -233,7 +295,7 @@ export default function PlayerConfiguration() {
           <div className="flex flex-1 flex-col gap-2 sm:flex-row"><label className="relative flex-1"><span className="sr-only">Search players</span><Search className="absolute left-3 top-3 h-4 w-4 text-slate-500" /><Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search player, position, or team" className="border-slate-700 bg-slate-950 pl-9" /></label>
             <select aria-label="Filter position" value={position} onChange={e => setPosition(e.target.value)} className="h-10 rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"><option>ALL</option>{positions.map(value => <option key={value}>{value}</option>)}</select>
             <select aria-label="Filter team" value={team} onChange={e => setTeam(e.target.value)} className="h-10 rounded-md border border-slate-700 bg-slate-950 px-3 text-sm"><option>ALL</option>{teams.map(value => <option key={value}>{value}</option>)}</select></div>
-          <div className="flex items-center gap-3"><label className="flex items-center gap-2 whitespace-nowrap text-xs font-bold text-slate-400"><Switch checked={overCapOnly} onCheckedChange={setOverCapOnly} />Above saved cap</label><Button variant="outline" size="sm" onClick={() => setSort(sort === "name" ? "exposure" : "name")}><Filter className="mr-1 h-3.5 w-3.5" />Sort: {sort}</Button>{!isReadOnly && <Button variant="outline" size="sm" onClick={() => { if (window.confirm("Clear all personal player settings for this slate?")) clearMutation.mutate(slateId); }} disabled={clearMutation.isPending}><RotateCcw className="mr-1 h-3.5 w-3.5" />Clear slate</Button>}</div>
+          <div className="flex items-center gap-3"><label className="flex items-center gap-2 whitespace-nowrap text-xs font-bold text-slate-400"><Switch checked={overCapOnly} onCheckedChange={setOverCapOnly} />Above saved cap</label><Button variant="outline" size="sm" onClick={() => setSort(sort === "name" ? "exposure" : "name")}><Filter className="mr-1 h-3.5 w-3.5" />Sort: {sort}</Button>{!isReadOnly && <Button size="sm" disabled={!dirtyIds.length || savingAll || saveMutation.isPending} onClick={saveAll} data-testid="player-config-save-all"><Save className="mr-1 h-3.5 w-3.5" />{savingAll ? "Saving…" : `Save all${dirtyIds.length ? ` (${dirtyIds.length})` : ""}`}</Button>}{!isReadOnly && <Button variant="outline" size="sm" onClick={() => { if (window.confirm("Clear all personal player settings for this slate?")) clearMutation.mutate(slateId); }} disabled={clearMutation.isPending}><RotateCcw className="mr-1 h-3.5 w-3.5" />Clear slate</Button>}</div>
         </div>
         <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left"><thead className="bg-slate-950/60 text-[10px] uppercase tracking-wider text-slate-500"><tr><th className="px-4 py-3">Player</th><th>Saved exposure</th><th>Projection</th><th>Boost</th><th>Min / Max per batch</th><th>Include</th><th>Lock</th><th>Notes</th><th className="pr-4 text-right">Actions</th></tr></thead>
           <tbody className="divide-y divide-slate-800">{rows.map(player => { const draft = drafts[player.id] ?? cleanDraft(player.id); const exposure = config.exposures[String(player.id)]; const over = draft.maxExposure !== null && (exposure?.pct ?? 0) > draft.maxExposure; const field = (key: "minExposure" | "maxExposure") => ({ value: draft[key] ?? "", onChange: (e: ChangeEvent<HTMLInputElement>) => setDraft(player.id, { [key]: inputNumber(e.target.value) }) }); return <tr key={player.id} className={over ? "bg-amber-500/[.045]" : ""}>
@@ -242,8 +304,8 @@ export default function PlayerConfiguration() {
             <td><Input aria-label={`${player.name} custom projection`} disabled={isReadOnly} type="number" min="0" max="500" step="0.1" value={draft.customProjection ?? ""} onChange={e => setDraft(player.id, { customProjection: inputNumber(e.target.value) })} placeholder={String(player.projectedPoints)} className="h-8 w-20 border-slate-700 bg-slate-950 px-2 text-xs" /></td>
             <td><select aria-label={`${player.name} boost`} disabled={isReadOnly} value={draft.boostPercent} onChange={e => setDraft(player.id, { boostPercent: Number(e.target.value) as 0 | 5 | 10 | 15 | 20 })} className="h-8 rounded border border-slate-700 bg-slate-950 px-1 text-xs">{[0,5,10,15,20].map(v => <option key={v} value={v}>{v}%</option>)}</select></td>
             <td><div className="flex items-center gap-1"><Input aria-label={`${player.name} minimum exposure`} disabled={isReadOnly} type="number" min="0" max="100" {...field("minExposure")} className="h-8 w-14 border-slate-700 bg-slate-950 px-2 text-xs" /><span className="text-slate-600">/</span><Input aria-label={`${player.name} maximum exposure`} disabled={isReadOnly} type="number" min="0" max="100" {...field("maxExposure")} className="h-8 w-14 border-slate-700 bg-slate-950 px-2 text-xs" /></div></td>
-            <td><Switch aria-label={`${player.name} excluded`} disabled={isReadOnly} checked={draft.isExcluded} onCheckedChange={checked => setDraft(player.id, { isExcluded: checked, ...(checked ? { isLocked: false } : {}) })} /></td>
-            <td><Switch aria-label={`${player.name} locked`} disabled={isReadOnly} checked={draft.isLocked} onCheckedChange={checked => setDraft(player.id, { isLocked: checked })} /></td>
+            <td><Switch aria-label={`${player.name} included`} disabled={isReadOnly} checked={!draft.isExcluded} onCheckedChange={checked => setDraft(player.id, { isExcluded: !checked, ...(!checked ? { isLocked: false, minExposure: null } : {}) })} /></td>
+            <td><Switch aria-label={`${player.name} locked`} disabled={isReadOnly} checked={draft.isLocked} onCheckedChange={checked => setDraft(player.id, { isLocked: checked, ...(checked ? { isExcluded: false, maxExposure: null } : {}) })} /></td>
             <td><Input aria-label={`${player.name} notes`} disabled={isReadOnly} maxLength={200} value={draft.notes ?? ""} onChange={e => setDraft(player.id, { notes: e.target.value || null })} className="h-8 w-40 border-slate-700 bg-slate-950 px-2 text-xs" /></td>
             <td className="pr-4 text-right"><div className="flex justify-end gap-1">{!isReadOnly && <Button size="sm" className="h-8 px-2" disabled={!dirtyIds.includes(player.id) || saveMutation.isPending} onClick={() => savePlayer(player)}><Save className="h-3.5 w-3.5" /><span className="sr-only">Save {player.name}</span></Button>}{!isReadOnly && baseline[player.id] && <Button variant="ghost" size="sm" className="h-8 px-2 text-slate-400" disabled={resetMutation.isPending} onClick={() => resetMutation.mutate({ playerId: player.id, targetSlateId: slateId })}><RotateCcw className="h-3.5 w-3.5" /><span className="sr-only">Reset {player.name}</span></Button>}</div></td>
           </tr>; })}</tbody></table></div>

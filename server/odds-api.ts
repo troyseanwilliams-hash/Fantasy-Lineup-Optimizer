@@ -203,11 +203,24 @@ export function americanToDecimal(american: number): number {
   return american > 0 ? 1 + american / 100 : 1 + 100 / -american;
 }
 
+/** Multiplicative de-vig of one book's two-sided quote → P(over). */
+function noVigOver(q: { over?: number; under?: number }): number | null {
+  if (q.over == null || q.under == null) return null;
+  const o = americanToImpliedProb(q.over);
+  const u = americanToImpliedProb(q.under);
+  return o + u > 0 ? o / (o + u) : null;
+}
+
 /**
- * One pick per player and market. Uses the line most books quote; the fair
- * probability is the average no-vig probability across books quoting both
- * sides there; the pick is the side with the better expected value at the
- * best available price.
+ * One pick per player and market, at the line most books quote.
+ *
+ * - fairProb: average no-vig probability across every book quoting both sides.
+ * - edge: expected value of betting the pick at the best available price,
+ *   priced against the consensus of the OTHER books (leave-one-out). Comparing
+ *   a price with an average that includes itself always flatters it; with two
+ *   books it made every best price look like value. A line only one book
+ *   quotes has no independent consensus, so its edge is 0.
+ * - The pick is the side with the higher leave-one-out expected value.
  */
 export function rankPropPicks(bookmakers: OddsBookmaker[]): RankedPick[] {
   type Quote = { book: string; over?: number; under?: number };
@@ -224,7 +237,7 @@ export function rankPropPicks(bookmakers: OddsBookmaker[]): RankedPick[] {
         else if (o.name === "Under") q.under = o.price;
         perBook.set(k, q);
       }
-      for (const [k, q] of perBook) {
+      perBook.forEach((q, k) => {
         const cut = k.lastIndexOf("|");
         const player = k.slice(0, cut);
         const point = Number(k.slice(cut + 1));
@@ -234,59 +247,65 @@ export function rankPropPicks(bookmakers: OddsBookmaker[]): RankedPick[] {
         list.push(q);
         g.byPoint.set(point, list);
         groups.set(gk, g);
-      }
+      });
     }
   }
 
   const out: RankedPick[] = [];
-  for (const g of groups.values()) {
+  groups.forEach(g => {
     let best: { point: number; quotes: Quote[]; twoSided: number } | null = null;
-    for (const [point, quotes] of g.byPoint) {
+    g.byPoint.forEach((quotes, point) => {
       const twoSided = quotes.filter(q => q.over != null && q.under != null).length;
       if (!best || twoSided > best.twoSided || (twoSided === best.twoSided && quotes.length > best.quotes.length)) {
         best = { point, quotes, twoSided };
       }
-    }
-    if (!best || best.twoSided === 0) continue;
+    });
+    const chosen = best as { point: number; quotes: Quote[]; twoSided: number } | null;
+    if (!chosen || chosen.twoSided === 0) return;
 
-    let overSum = 0;
-    for (const q of best.quotes) {
-      if (q.over == null || q.under == null) continue;
-      const o = americanToImpliedProb(q.over);
-      const u = americanToImpliedProb(q.under);
-      overSum += o / (o + u);
-    }
-    const fairOver = overSum / best.twoSided;
+    const fairOf = (quotes: Quote[]): number | null => {
+      let sum = 0, n = 0;
+      for (const q of quotes) {
+        const p = noVigOver(q);
+        if (p != null) { sum += p; n++; }
+      }
+      return n > 0 ? sum / n : null;
+    };
+    const fairOver = fairOf(chosen.quotes);
+    if (fairOver == null) return;
 
-    const bestSide = (side: "over" | "under") => {
+    const evaluate = (side: "over" | "under") => {
       let price: number | null = null;
       let book = "";
-      for (const q of best!.quotes) {
+      for (const q of chosen.quotes) {
         const v = q[side];
         if (v == null) continue;
         if (price == null || americanToDecimal(v) > americanToDecimal(price)) { price = v; book = q.book; }
       }
-      return { price, book };
+      if (price == null) return null;
+      // Single book: price it against its own no-vig line, which leaves the
+      // bookmaker's margin as a negative edge (never a false value flag).
+      const fair = fairOf(chosen.quotes.filter(q => q.book !== book)) ?? fairOver;
+      const pSide = side === "over" ? fair : 1 - fair;
+      return { price, book, ev: pSide * americanToDecimal(price) - 1 };
     };
-    const bo = bestSide("over");
-    const bu = bestSide("under");
-    const evOver = bo.price != null ? fairOver * americanToDecimal(bo.price) - 1 : -Infinity;
-    const evUnder = bu.price != null ? (1 - fairOver) * americanToDecimal(bu.price) - 1 : -Infinity;
-    const over = evOver >= evUnder;
-    const side = over ? bo : bu;
-    if (side.price == null) continue;
+    const o = evaluate("over");
+    const u = evaluate("under");
+    if (!o && !u) return;
+    const over = !!o && (!u || o.ev >= u.ev);
+    const side = (over ? o : u)!;
     out.push({
       playerName: g.player,
       marketKey: g.market,
-      line: best.point,
+      line: chosen.point,
       pick: over ? "Over" : "Under",
       fairProb: over ? fairOver : 1 - fairOver,
       bestPrice: side.price,
       bestBook: side.book,
-      edge: over ? evOver : evUnder,
-      bookCount: best.twoSided,
+      edge: side.ev,
+      bookCount: chosen.twoSided,
     });
-  }
+  });
   return out.sort((a, b) => b.edge - a.edge);
 }
 

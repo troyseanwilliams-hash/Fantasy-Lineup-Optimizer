@@ -10,10 +10,11 @@
 // here NFL is only a fallback for players that blend did not touch.
 //
 // Approximations (documented in replit.md):
-//   - O/U lines are treated as the stat's median ≈ mean for continuous stats
-//     (NBA stats, NFL yards/receptions, goalie saves); NHL counts and NFL pass
-//     TDs use a Poisson mean solved from the de-vigged over probability
-//     (0.5 when prices are missing).
+//   - Lines are odds-aware. Continuous stats (NBA points/rebounds/assists, NFL
+//     yards, goalie saves) use mean = line + sd·Φ⁻¹(P(over)); small counts (NBA
+//     threes/steals/blocks/turnovers, NFL receptions, NHL counts, pass TDs) use
+//     a Poisson mean solved from P(over). P(over) is de-vigged and clamped to
+//     30–70%; with no prices the line is the mean (Dec 2026).
 //   - Single-sided "Yes" prices (anytime TD / goal) are de-vigged with a flat
 //     0.94 haircut; E[count] ≈ −ln(1 − P) (Poisson).
 //   - Stats are treated as independent for DD/TD and bonus probabilities.
@@ -49,6 +50,46 @@ export function probAtLeastNormal(mean: number, threshold: number, sd: number, c
   if (!(sd > 0)) return mean >= threshold ? 1 : 0;
   const cut = continuity ? threshold - 0.5 : threshold;
   return 1 - normalCdf((cut - mean) / sd);
+}
+
+/** Inverse standard normal CDF (Acklam's rational approximation, |rel err| < 1.2e-9). */
+export function normalInv(p: number): number {
+  if (!(p > 0 && p < 1)) return p <= 0 ? -Infinity : Infinity;
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const lo = 0.02425, hi = 1 - lo;
+  if (p < lo) {
+    const q = Math.sqrt(-2 * Math.log(p));
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  if (p > hi) {
+    const q = Math.sqrt(-2 * Math.log(1 - p));
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  const q = p - 0.5, r = q * q;
+  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+/** Most a single de-vigged price may move a projection: P(over) is clamped to this band. */
+export const OVER_PROB_CLAMP: [number, number] = [0.3, 0.7];
+
+function clampOver(p: number | null | undefined): number | null {
+  if (p == null || !Number.isFinite(p)) return null;
+  return Math.min(OVER_PROB_CLAMP[1], Math.max(OVER_PROB_CLAMP[0], p));
+}
+
+/**
+ * Expected value of a continuous stat from its O/U line and the de-vigged
+ * P(over): if X ~ Normal(mean, sd), P(X > line) = pOver gives
+ * mean = line + sd · Φ⁻¹(pOver). Over −140 / Under +120 on 24.5 points means
+ * the books expect more than 24.5. Without prices the line is the mean.
+ */
+export function normalMeanFromLine(line: number, pOver: number | null | undefined, sd: number): number {
+  const p = clampOver(pOver);
+  if (p == null || !(sd > 0)) return line;
+  return Math.max(0, line + sd * normalInv(p));
 }
 
 export function poissonCdf(k: number, lambda: number): number {
@@ -275,6 +316,21 @@ function line(m: Record<string, MarketQuote>, key: string): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/** Odds-aware mean for a continuous stat; sd scales with the line (with a floor). */
+function normalMean(m: Record<string, MarketQuote>, key: string, sdFrac: number, sdMin: number): number | undefined {
+  const l = line(m, key);
+  if (l == null) return undefined;
+  return normalMeanFromLine(l, overProbability(m[key]), Math.max(sdMin, sdFrac * l));
+}
+
+/** Odds-aware mean for a small count (threes, steals, receptions): Poisson. */
+function countMean(m: Record<string, MarketQuote>, key: string): number | undefined {
+  const l = line(m, key);
+  if (l == null) return undefined;
+  const p = clampOver(overProbability(m[key]));
+  return p == null ? l : poissonMeanFromLine(l, p);
+}
+
 export function projectFromLines(
   sport: string,
   position: string,
@@ -284,19 +340,20 @@ export function projectFromLines(
   const m = lines.markets;
   const S = sport.toUpperCase();
   if (S === "NBA") {
+    // Odds-aware: each line is shifted by how lopsided its de-vigged prices are.
     return nbaDkPoints({
-      points: line(m, "player_points"),
-      rebounds: line(m, "player_rebounds"),
-      assists: line(m, "player_assists"),
-      threes: line(m, "player_threes"),
-      blocks: line(m, "player_blocks"),
-      steals: line(m, "player_steals"),
-      turnovers: line(m, "player_turnovers"),
+      points: normalMean(m, "player_points", 0.3, 2),
+      rebounds: normalMean(m, "player_rebounds", 0.35, 1.2),
+      assists: normalMean(m, "player_assists", 0.4, 1),
+      threes: countMean(m, "player_threes"),
+      blocks: countMean(m, "player_blocks"),
+      steals: countMean(m, "player_steals"),
+      turnovers: countMean(m, "player_turnovers"),
     });
   }
   if (S === "NHL") {
     if (position.toUpperCase().startsWith("G")) {
-      return nhlGoalieDkPoints({ savesLine: line(m, "player_total_saves"), winProb });
+      return nhlGoalieDkPoints({ savesLine: normalMean(m, "player_total_saves", 0.18, 3), winProb });
     }
     const goal = m.player_goal_scorer_anytime;
     return nhlSkaterDkPoints({
@@ -314,12 +371,12 @@ export function projectFromLines(
     const td = m.player_anytime_td;
     return nflDkPoints({
       position,
-      passYds: line(m, "player_pass_yds"),
+      passYds: normalMean(m, "player_pass_yds", 0.25, 30),
       passTdsLine: line(m, "player_pass_tds"),
       passTdsOverProb: overProbability(m.player_pass_tds),
-      rushYds: line(m, "player_rush_yds"),
-      recYds: line(m, "player_reception_yds"),
-      receptions: line(m, "player_receptions"),
+      rushYds: normalMean(m, "player_rush_yds", 0.4, 10),
+      recYds: normalMean(m, "player_reception_yds", 0.45, 10),
+      receptions: countMean(m, "player_receptions"),
       tdProb: td ? (td.yesPrice != null ? yesProbability(td.yesPrice) : overProbability(td)) : null,
     });
   }

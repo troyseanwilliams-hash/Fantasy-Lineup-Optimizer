@@ -371,9 +371,9 @@ export default function WinningLineups() {
           />
           <StatCard
             icon={<Target className="w-5 h-5 text-blue-400" />}
-            label="Avg Proj Accuracy"
-            value={`${(agg.avgProjectionRatio * 100).toFixed(0)}%`}
-            sub="Actual / Projected"
+            label="Winners vs Projection"
+            value={`${agg.avgProjectionRatio.toFixed(2)}×`}
+            sub="Winning players' actual ÷ projected points (winners beat projections by design)"
           />
           <StatCard
             icon={<BarChart3 className="w-5 h-5 text-purple-400" />}
