@@ -275,7 +275,7 @@ async function refreshSharpPropFeed(S: string, opts: { force?: boolean }, result
     const parsed = parseEventOdds(ev);
     if (!parsed) continue;
     result.eventsFetched++;
-    for (const [k, v] of feed.players) if (v.eventId === parsed.meta.id) feed.players.delete(k);
+    Array.from(feed.players.entries()).forEach(([k, v]) => { if (v.eventId === parsed.meta.id) feed.players.delete(k); });
     for (const pl of parsed.players) feed.players.set(pl.normName, pl);
     // Keep a moneyline win probability fetched earlier; SharpAPI pulls props only.
     const prev = feed.events.get(parsed.meta.id);
@@ -283,12 +283,12 @@ async function refreshSharpPropFeed(S: string, opts: { force?: boolean }, result
       ? { ...parsed.meta, homeWinProb: prev.homeWinProb, awayWinProb: prev.awayWinProb }
       : parsed.meta);
   }
-  for (const [id, ev] of feed.events) {
+  Array.from(feed.events.entries()).forEach(([id, ev]) => {
     if (Date.parse(ev.commenceTime) < now - 6 * 60 * 60 * 1000) {
       feed.events.delete(id);
-      for (const [k, v] of feed.players) if (v.eventId === id) feed.players.delete(k);
+      Array.from(feed.players.entries()).forEach(([k, v]) => { if (v.eventId === id) feed.players.delete(k); });
     }
-  }
+  });
   result.players = feed.players.size;
   console.log(`[PropFeed] ${S} via SharpAPI: ${result.eventsFetched} events, ${result.players} players cached`);
   return result;

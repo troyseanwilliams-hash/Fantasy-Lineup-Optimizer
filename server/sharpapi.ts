@@ -184,7 +184,7 @@ export function sharpRowsToEvents(rows: SharpRow[]): OddsShapedEvent[] {
     if (typeof r.line === "number" && Number.isFinite(r.line)) outcome.point = r.line;
     market.outcomes.push(outcome);
   }
-  return [...events.values()];
+  return Array.from(events.values());
 }
 
 let lastRequestAt = 0;
