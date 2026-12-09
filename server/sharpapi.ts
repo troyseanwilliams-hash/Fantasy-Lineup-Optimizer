@@ -265,9 +265,10 @@ export async function fetchSharpPlayerProps(sport: string): Promise<SharpRow[]> 
       if (cursor) params.set("cursor", cursor);
       else if (offset != null) params.set("offset", String(offset));
       let page = await getPage(params);
-      if ("error" in page && page.rateLimitedForMs != null && page.rateLimitedForMs <= 65_000) {
+      const waitMs = "error" in page ? page.rateLimitedForMs : undefined;
+      if (waitMs != null && waitMs <= 65_000) {
         // Another caller (or the dev workspace on the same key) used this minute's requests.
-        await new Promise(r => setTimeout(r, page.rateLimitedForMs! + 500));
+        await new Promise(r => setTimeout(r, waitMs + 500));
         page = await getPage(params);
       }
       pages++;
