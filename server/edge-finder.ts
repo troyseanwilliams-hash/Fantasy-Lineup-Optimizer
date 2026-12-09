@@ -185,7 +185,7 @@ export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_
 
   // Sportsbook price value: each book's price vs the consensus of the OTHER books.
   const value: EdgeResult[] = [];
-  for (const g of groups.values()) {
+  for (const g of Array.from(groups.values())) {
     if (g.length < 4) continue; // need 3+ other books for a meaningful consensus
     for (const b of g) {
       const hours = (new Date(b.startTime).getTime() - now.getTime()) / 3_600_000;
@@ -214,7 +214,7 @@ export function findEdges(pp: PPLine[], book: BookProp[], now: Date, cfg = EDGE_
       });
     }
   }
-  const all = [...[...playsByKey.values()].filter((r) => r.winChance >= cfg.minWinChance), ...value];
+  const all = [...Array.from(playsByKey.values()).filter((r) => r.winChance >= cfg.minWinChance), ...value];
   return all.sort((a, z) => z.edgePts - a.edgePts).slice(0, cfg.maxResults);
 }
 
@@ -250,7 +250,7 @@ export function parseEventOdds(sport: EdgeSport, startTime: string, payload: any
       slots.set(`${o.description}|${o.point}`, s);
     }
     const bookName = String(bm.title ?? bm.key ?? "Book");
-    for (const [k, v] of slots) {
+    for (const [k, v] of Array.from(slots)) {
       const ref = v.over ?? v.under;
       if (!ref) continue;
       if (!dfs && !(v.over && v.under)) continue; // sportsbooks need a two-way price; DFS apps only need the line
@@ -261,7 +261,7 @@ export function parseEventOdds(sport: EdgeSport, startTime: string, payload: any
       if (!cur || dist(row) < dist(cur)) best.set(key, row);
     }
   }
-  return [...best.values()];
+  return Array.from(best.values());
 }
 
 /** Underdog stat keys we can price against sportsbooks. */
