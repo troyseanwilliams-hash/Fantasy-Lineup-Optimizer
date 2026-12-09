@@ -93,3 +93,43 @@ export function addSimGameStacks(
   );
   addSimStackAlternatives(model, pool, alternatives, sport);
 }
+/**
+ * Round-robin which saved stack a simulation solve must use, so every selected
+ * stack gets its own candidates. Without this the one-of-N selector lets the
+ * highest-projected stack win nearly every solve. Alternatives listed in
+ * `skip` (proven infeasible) are passed over. Returns null with one or no
+ * usable alternative, meaning "solve with the full one-of-N list".
+ */
+export function rotateStackAlternative(
+  alternatives: SimStackAlternative[],
+  attempt: number,
+  skip: ReadonlySet<number> = new Set(),
+): { index: number; alternative: SimStackAlternative } | null {
+  const usable = alternatives.map((_, index) => index).filter(index => !skip.has(index));
+  if (alternatives.length < 2 || usable.length < 2) return null;
+  const index = usable[((attempt % usable.length) + usable.length) % usable.length];
+  return { index, alternative: alternatives[index] };
+}
+
+/**
+ * Interleave ranked candidates by saved stack (best of stack A, best of B, ...,
+ * second of A, ...), keeping each stack's internal order. Candidates with no
+ * recorded stack keep their relative order at the end of each round.
+ */
+export function interleaveByStack<T>(ranked: T[], stackIndexOf: (candidate: T) => number | undefined): T[] {
+  const groups = new Map<string, T[]>();
+  const order: string[] = [];
+  ranked.forEach(candidate => {
+    const index = stackIndexOf(candidate);
+    const key = index == null ? "none" : String(index);
+    if (!groups.has(key)) { groups.set(key, []); order.push(key); }
+    groups.get(key)!.push(candidate);
+  });
+  if (order.filter(key => key !== "none").length < 2) return ranked;
+  const keys = order.filter(key => key !== "none").concat(order.includes("none") ? ["none"] : []);
+  const out: T[] = [];
+  for (let round = 0; out.length < ranked.length; round++) {
+    keys.forEach(key => { const item = groups.get(key)![round]; if (item !== undefined) out.push(item); });
+  }
+  return out;
+}
