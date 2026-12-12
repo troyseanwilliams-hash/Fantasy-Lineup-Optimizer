@@ -9,6 +9,7 @@ import { APP_URL, passwordResetEmail, sendEmail } from "./email";
 
 const TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
 const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_BYTES = 72;
 
 const forgotIpLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 20 });
 const forgotEmailLimiter = rateLimit({
@@ -86,33 +87,55 @@ export function registerPasswordResetRoutes(app: Express): void {
       if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
         return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` });
       }
+      if (Buffer.byteLength(password, "utf8") > MAX_PASSWORD_BYTES) {
+        return res.status(400).json({ message: `Password must be at most ${MAX_PASSWORD_BYTES} bytes. Please choose a shorter password.` });
+      }
 
-      // Claim the token in one statement so it can't be used twice in parallel.
-      const [row] = await db.update(passwordResetTokens)
-        .set({ usedAt: new Date() })
-        .where(and(
-          eq(passwordResetTokens.tokenHash, hashToken(token)),
-          isNull(passwordResetTokens.usedAt),
-          gt(passwordResetTokens.expiresAt, new Date()),
-        ))
-        .returning();
-      if (!row) {
+      // Hash before opening the transaction: bcrypt is slow and must not
+      // hold a transaction (or the token claim) open.
+      const hashed = await bcrypt.hash(password, 10);
+
+      // Claim the token, update the password, invalidate the user's other
+      // reset tokens, and delete the user's other sessions atomically:
+      // either all commit together or none do, so a failed password write
+      // cannot burn the user's reset link.
+      const claimedUserId = await db.transaction(async (tx) => {
+        // Claim the token in one statement so it can't be used twice in parallel.
+        const [row] = await tx.update(passwordResetTokens)
+          .set({ usedAt: new Date() })
+          .where(and(
+            eq(passwordResetTokens.tokenHash, hashToken(token)),
+            isNull(passwordResetTokens.usedAt),
+            gt(passwordResetTokens.expiresAt, new Date()),
+          ))
+          .returning();
+        if (!row) return null;
+
+        await tx.update(users).set({ password: hashed, updatedAt: new Date() }).where(eq(users.id, row.userId));
+        // Kill any other outstanding links for this user.
+        await tx.update(passwordResetTokens)
+          .set({ usedAt: new Date() })
+          .where(and(eq(passwordResetTokens.userId, row.userId), isNull(passwordResetTokens.usedAt)));
+
+        // Sign out every other session for this user (sessions store userId in JSON).
+        await tx.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${row.userId}`);
+
+        return row.userId;
+      });
+
+      if (!claimedUserId) {
         return res.status(400).json({ message: "This reset link has expired or was already used. Request a new one." });
       }
 
-      const hashed = await bcrypt.hash(password, 10);
-      await db.update(users).set({ password: hashed, updatedAt: new Date() }).where(eq(users.id, row.userId));
-      // Kill any other outstanding links for this user.
-      await db.update(passwordResetTokens)
-        .set({ usedAt: new Date() })
-        .where(and(eq(passwordResetTokens.userId, row.userId), isNull(passwordResetTokens.usedAt)));
-
-      // Sign out every other session for this user (sessions store userId in JSON).
-      await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${row.userId}`).catch((err) => {
-        console.error("[password-reset] Could not clear old sessions:", err);
+      // Regenerate the session before attaching userId, so a pre-reset
+      // session ID cannot become the authenticated one.
+      await new Promise<void>((resolve, reject) => {
+        (req.session as any).regenerate((err: unknown) => {
+          if (err) reject(err);
+          else resolve();
+        });
       });
-
-      (req.session as any).userId = row.userId;
+      (req.session as any).userId = claimedUserId;
       return res.json({ message: "Your password has been updated." });
     } catch (error) {
       console.error("[password-reset] reset-password error:", error);

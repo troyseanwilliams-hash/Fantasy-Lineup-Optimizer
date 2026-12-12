@@ -36,8 +36,12 @@ export const FEATURE_VISIBILITY = {
   draftHub: false,
 } as const;
 /**
- * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)
- * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep running. Flip to false to relaunch.
+ * Site-wide Coming Soon. While true, everyone except admins and paying subscribers
+ * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep
+ * running. Flip to false to relaunch.
+ * Subscribers bypass the gate by tier CODE, not product name: tier code "star"
+ * (Sharpshooter) and tier code "pro" (Champion) bypass. Do not mistake the product
+ * names "Sharpshooter" / "Champion" for tier values; the gate checks "star" / "pro".
  */
 export const SITE_COMING_SOON = true;
 /** Keep false to block public account creation while existing users can sign in. */
