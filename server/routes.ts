@@ -7718,6 +7718,7 @@ export async function seedDatabase(forceRefresh = false) {
         },
         dkPlayers: live.dkPlayers,
         draftGroupId: live.draftGroupId,
+        rosterConstruction: live.rosterConstruction ?? null,
       };
     }
     console.log(`[DK] ${sport}: No live DK data available, skipping`);
@@ -7813,6 +7814,11 @@ export async function seedDatabase(forceRefresh = false) {
       if (existingSlate?.id === mainTransition.demoteSlateId) existingSlate.isMain = false;
       console.log(`[DK] Demoted wrong ${seed.sport} main slate ${mainTransition.demoteSlateId}; creating DG ${seed.draftGroupId}`);
       existingSlate = undefined;
+    }
+
+    if (existingSlate && seed.rosterConstruction) {
+      await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
+      console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
     }
 
     const now = new Date();

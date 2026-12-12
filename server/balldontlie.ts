@@ -1,5 +1,7 @@
 import type { InsertPlayer } from "@shared/schema";
-import { PLATFORM_CONFIGS, ACTIVE_SPORTS } from "@shared/platform-config";
+import { PLATFORM_CONFIGS, ACTIVE_SPORTS, getPlatformConfig } from "@shared/platform-config";
+import type { StoredRosterConstruction } from "@shared/platform-config";
+import { deriveConstructionFromDraftables } from "./slate-construction";
 import { dkProjectionBaseline } from "./dk-projection-baseline";
 
 const DK_API_BASE = "https://api.draftkings.com";
@@ -168,6 +170,8 @@ interface DKDraftable {
   displayName: string;
   playerId: number;
   position: string;
+  rosterSlotId?: number | string | null;
+  rosterSlot?: number | string | null;
   salary: number;
   status: string;
   newsStatus: string;
@@ -208,6 +212,7 @@ export interface LiveSlateData {
   dkPlayers: Omit<InsertPlayer, "slateId">[];
   games: Array<{ away: string; home: string; time: string; date: string }>;
   draftGroupId: number;
+  rosterConstruction?: StoredRosterConstruction | null;
   gameCount?: number;
   gameType?: string;
   label?: string;
@@ -598,6 +603,19 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
     return null;
   }
 
+  let rosterConstruction: StoredRosterConstruction | null = null;
+  let constructionReason = "not attempted";
+  try {
+    const derived = deriveConstructionFromDraftables(draftables as any, sport, getPlatformConfig(sport, 'draftkings'));
+    rosterConstruction = derived.construction;
+    constructionReason = derived.reason;
+  } catch (err) {
+    console.error(`[DK] ${sport} construction derivation failed:`, err);
+    rosterConstruction = null;
+    constructionReason = err instanceof Error ? err.message : String(err);
+  }
+  console.log('[DK] ' + sport + ' construction: ' + (rosterConstruction ? 'derived [' + rosterConstruction.slots.join('/') + '] from draftables' : 'not derivable (' + constructionReason + ') - platform config applies'));
+
   const seen = new Set<number>();
   const uniquePlayers = draftables.filter(p => {
     if (seen.has(p.playerId)) return false;
@@ -706,6 +724,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
     contestName: metadataForDraftGroup(mainSlate, lobby.Contests, true).contestName,
     contestPath: metadataForDraftGroup(mainSlate, lobby.Contests, true).contestPath,
     contestUrl: metadataForDraftGroup(mainSlate, lobby.Contests, true).contestUrl,
+    rosterConstruction,
   };
 }
 
