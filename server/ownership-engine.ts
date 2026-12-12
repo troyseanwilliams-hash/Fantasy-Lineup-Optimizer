@@ -3,6 +3,10 @@ import type { PlayerStatsMap } from "./balldontlie-stats";
 import { normalizeName } from "./balldontlie-stats";
 import { storage } from "./storage";
 import { suppliedOwnershipForPool, SUPPLIED_OWNERSHIP_LABEL, type OwnershipScope } from "./supplied-nfl-ownership";
+// Fitted weights live in ./ownership-weights (not written here). Imported as a
+// namespace so a missing/renamed DEFAULT export cannot break compilation;
+// every field is read defensively with fallbacks to SPORT_CONFIGS below.
+import * as ownershipWeightsModule from "./ownership-weights";
 
 // Cache metadata only, never ownership/player results: projections and overrides
 // can change between optimizer, ReSim, EV and UI requests.
@@ -38,80 +42,53 @@ interface SportConfig {
   positionChalkMultipliers: Record<string, number>;
 }
 
+// Legacy per-sport constants. Retained for (a) ceilings/floors, which are not
+// part of the fitted-weights module, and (b) the fallback weight mapping when
+// ownership-weights has no entry for a sport.
 const SPORT_CONFIGS: Record<string, SportConfig> = {
   NBA: {
-    projectionWeight: 0.30,
-    salaryWeight: 0.15,
-    valueWeight: 0.20,
-    recencyWeight: 0.15,
-    consistencyWeight: 0.05,
-    starPowerWeight: 0.15,
-    stackTendency: 0.8,
+    projectionWeight: 0.30, salaryWeight: 0.15, valueWeight: 0.20, recencyWeight: 0.15,
+    consistencyWeight: 0.05, starPowerWeight: 0.15, stackTendency: 0.8,
     softmaxTemperature: { gpp_large: 1.8, gpp_small: 1.4, cash: 0.9 },
     ownershipCeiling: { gpp_large: 40, gpp_small: 45, cash: 55 },
     ownershipFloor: 0.3,
     positionChalkMultipliers: { PG: 1.0, SG: 0.95, SF: 0.95, PF: 1.0, C: 1.05 },
   },
   NHL: {
-    projectionWeight: 0.30,
-    salaryWeight: 0.12,
-    valueWeight: 0.22,
-    recencyWeight: 0.15,
-    consistencyWeight: 0.06,
-    starPowerWeight: 0.15,
-    stackTendency: 0.9,
+    projectionWeight: 0.30, salaryWeight: 0.12, valueWeight: 0.22, recencyWeight: 0.15,
+    consistencyWeight: 0.06, starPowerWeight: 0.15, stackTendency: 0.9,
     softmaxTemperature: { gpp_large: 1.9, gpp_small: 1.5, cash: 1.0 },
     ownershipCeiling: { gpp_large: 38, gpp_small: 42, cash: 50 },
     ownershipFloor: 0.3,
     positionChalkMultipliers: { C: 1.05, W: 1.0, D: 0.90, G: 1.10, UTIL: 0.95 },
   },
   NFL: {
-    projectionWeight: 0.32,
-    salaryWeight: 0.10,
-    valueWeight: 0.18,
-    recencyWeight: 0.10,
-    consistencyWeight: 0.10,
-    starPowerWeight: 0.20,
-    stackTendency: 0.95,
+    projectionWeight: 0.32, salaryWeight: 0.10, valueWeight: 0.18, recencyWeight: 0.10,
+    consistencyWeight: 0.10, starPowerWeight: 0.20, stackTendency: 0.95,
     softmaxTemperature: { gpp_large: 2.0, gpp_small: 1.6, cash: 0.8 },
     ownershipCeiling: { gpp_large: 45, gpp_small: 50, cash: 60 },
     ownershipFloor: 0.2,
     positionChalkMultipliers: { QB: 1.15, RB: 1.0, WR: 0.95, TE: 0.90, DST: 1.05, FLEX: 0.95 },
   },
   MLB: {
-    projectionWeight: 0.28,
-    salaryWeight: 0.12,
-    valueWeight: 0.25,
-    recencyWeight: 0.15,
-    consistencyWeight: 0.05,
-    starPowerWeight: 0.15,
-    stackTendency: 0.85,
+    projectionWeight: 0.28, salaryWeight: 0.12, valueWeight: 0.25, recencyWeight: 0.15,
+    consistencyWeight: 0.05, starPowerWeight: 0.15, stackTendency: 0.85,
     softmaxTemperature: { gpp_large: 1.7, gpp_small: 1.3, cash: 0.9 },
     ownershipCeiling: { gpp_large: 35, gpp_small: 40, cash: 50 },
     ownershipFloor: 0.3,
     positionChalkMultipliers: { P: 1.10, C: 0.90, "1B": 1.0, "2B": 0.95, "3B": 0.95, SS: 0.95, OF: 0.90 },
   },
   GOLF: {
-    projectionWeight: 0.35,
-    salaryWeight: 0.10,
-    valueWeight: 0.20,
-    recencyWeight: 0.20,
-    consistencyWeight: 0.10,
-    starPowerWeight: 0.05,
-    stackTendency: 0,
+    projectionWeight: 0.35, salaryWeight: 0.10, valueWeight: 0.20, recencyWeight: 0.20,
+    consistencyWeight: 0.10, starPowerWeight: 0.05, stackTendency: 0,
     softmaxTemperature: { gpp_large: 2.2, gpp_small: 1.8, cash: 1.2 },
     ownershipCeiling: { gpp_large: 30, gpp_small: 35, cash: 45 },
     ownershipFloor: 0.2,
     positionChalkMultipliers: { G: 1.0 },
   },
   SOCCER: {
-    projectionWeight: 0.30,
-    salaryWeight: 0.12,
-    valueWeight: 0.22,
-    recencyWeight: 0.15,
-    consistencyWeight: 0.08,
-    starPowerWeight: 0.13,
-    stackTendency: 0.6,
+    projectionWeight: 0.30, salaryWeight: 0.12, valueWeight: 0.22, recencyWeight: 0.15,
+    consistencyWeight: 0.08, starPowerWeight: 0.13, stackTendency: 0.6,
     softmaxTemperature: { gpp_large: 1.8, gpp_small: 1.4, cash: 0.9 },
     ownershipCeiling: { gpp_large: 35, gpp_small: 40, cash: 50 },
     ownershipFloor: 0.3,
@@ -121,6 +98,67 @@ const SPORT_CONFIGS: Record<string, SportConfig> = {
 
 function getConfig(sport: string): SportConfig {
   return SPORT_CONFIGS[sport.toUpperCase()] || SPORT_CONFIGS.NBA;
+}
+
+// ---------------------------------------------------------------------------
+// Effective fitted weights (new model). OWNERSHIP_MODEL_WEIGHTS is
+// Record<sport, { weights, temperature }> with a DEFAULT fallback export.
+// Field names inside `weights` are read through several aliases so the
+// fitting pipeline may use either w_* or long-form names; SPORT_CONFIGS is
+// the final fallback, mapped onto the new feature names exactly.
+// ---------------------------------------------------------------------------
+export interface ModelWeights {
+  w_proj: number; w_value: number; w_salary: number;
+  w_recency: number; w_consistency: number; w_star: number; w_context: number;
+}
+
+interface EffectiveModel {
+  weights: ModelWeights;
+  temperature: Record<ContestType, number>;
+}
+
+function pickNum(obj: Record<string, unknown> | undefined, keys: string[], fallback: number): number {
+  if (obj) {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+    }
+  }
+  return fallback;
+}
+
+function resolveModel(sport: string): EffectiveModel {
+  const cfg = getConfig(sport);
+  const wm = ownershipWeightsModule as unknown as Record<string, unknown>;
+  const all = (wm["OWNERSHIP_MODEL_WEIGHTS"] || {}) as Record<string, Record<string, unknown>>;
+  const rawEntry =
+    (all[sport.toUpperCase()] as Record<string, unknown> | undefined) ??
+    (all[sport] as Record<string, unknown> | undefined) ??
+    (wm["DEFAULT"] as Record<string, unknown> | undefined) ??
+    (wm["DEFAULT_OWNERSHIP_MODEL_WEIGHTS"] as Record<string, unknown> | undefined) ??
+    (wm["DEFAULT_WEIGHTS"] as Record<string, unknown> | undefined) ??
+    (wm["default"] as Record<string, unknown> | undefined);
+
+  // Entry may be { weights, temperature } or a flat weights object.
+  const weightsObj = (rawEntry?.["weights"] ?? rawEntry) as Record<string, unknown> | undefined;
+  const tempObj = (rawEntry?.["temperature"] ?? rawEntry?.["temperatures"] ?? rawEntry?.["softmaxTemperature"]) as
+    Record<string, unknown> | undefined;
+
+  const weights: ModelWeights = {
+    w_proj: pickNum(weightsObj, ["w_proj", "wProj", "proj", "projection", "projectionWeight", "projPct"], cfg.projectionWeight),
+    w_value: pickNum(weightsObj, ["w_value", "wValue", "value", "valueWeight", "valuePct"], cfg.valueWeight),
+    w_salary: pickNum(weightsObj, ["w_salary", "wSalary", "salary", "salaryWeight", "salaryPct"], cfg.salaryWeight),
+    w_recency: pickNum(weightsObj, ["w_recency", "wRecency", "recency", "recencyWeight"], cfg.recencyWeight),
+    w_consistency: pickNum(weightsObj, ["w_consistency", "wConsistency", "consistency", "consistencyWeight"], cfg.consistencyWeight),
+    w_star: pickNum(weightsObj, ["w_star", "wStar", "star", "starPower", "starPowerWeight"], cfg.starPowerWeight),
+    w_context: pickNum(weightsObj, ["w_context", "wContext", "context", "contextWeight"], 0.10),
+  };
+  const temperature: Record<ContestType, number> = {
+    gpp_large: pickNum(tempObj, ["gpp_large"], cfg.softmaxTemperature.gpp_large),
+    gpp_small: pickNum(tempObj, ["gpp_small"], cfg.softmaxTemperature.gpp_small),
+    cash: pickNum(tempObj, ["cash"], cfg.softmaxTemperature.cash),
+  };
+  return { weights, temperature };
 }
 
 const OUT_STATUSES = new Set(["OUT", "INJ", "O", "IR", "SUS", "NA"]);
@@ -136,45 +174,110 @@ function slateSizeFactor(players: Player[], sport: string): number {
   return Math.max(0.8, Math.min(1.4, Math.sqrt(base / games)));
 }
 
-interface PlayerPopularityScore {
-  playerId: number;
-  player: Player;
-  rawScore: number;
-  components: {
-    projection: number;
-    salary: number;
-    value: number;
-    recency: number;
-    consistency: number;
-    starPower: number;
-  };
+// ---------------------------------------------------------------------------
+// Slot groups. DK is the reference construction for v1 where platforms
+// differ (shared/platform-config.ts). Slot labels below are normalized:
+// repeated suffixes (C2, W3, OF2, P2, ...) collapse to the base slot, so
+// plain repeated slots form ONE group whose count c_g is the repetition
+// count; distinct eligibility sets never merge (e.g. NFL WR vs FLEX).
+// Eligibility: any of the player's positions (slash-separated) matches the
+// slot's accepted set; UTIL accepts every position.
+// ---------------------------------------------------------------------------
+const DK_SLOTS: Record<string, string[]> = {
+  NBA: ["PG", "SG", "SF", "PF", "C", "G", "F", "UTIL"],
+  NFL: ["QB", "RB", "RB", "WR", "WR", "WR", "TE", "FLEX", "DST"],
+  NHL: ["C", "C", "W", "W", "W", "D", "D", "G", "UTIL"],
+  MLB: ["P", "P", "C", "1B", "2B", "3B", "SS", "OF", "OF", "OF"],
+  GOLF: ["G", "G", "G", "G", "G", "G"],
+  SOCCER: ["F", "F", "M", "M", "M", "D", "D", "GK"],
+};
+
+const ALL_POSITIONS = "*";
+
+function acceptedPositions(slot: string, sport: string): string {
+  const s = sport.toUpperCase();
+  if (slot === "UTIL") return ALL_POSITIONS;
+  if (slot === "FLEX") return "RB,WR,TE";
+  if (slot === "G") {
+    if (s === "NBA") return "PG,SG";
+    if (s === "GOLF") return ALL_POSITIONS;
+    return "G"; // NHL goalie
+  }
+  if (slot === "F" && s === "NBA") return "SF,PF";
+  if (slot === "W" && s === "NHL") return "W,LW,RW";
+  if (slot === "GK") return "GK,G";
+  return slot;
 }
 
-function computePopularityScores(
+interface SlotGroup { key: string; slots: string[]; count: number; accepted: Set<string> | null; }
+
+function buildSlotGroups(sport: string): SlotGroup[] {
+  const slots = DK_SLOTS[sport.toUpperCase()] || DK_SLOTS.NBA;
+  const byKey = new Map<string, SlotGroup>();
+  for (const slot of slots) {
+    const acceptedStr = acceptedPositions(slot, sport.toUpperCase());
+    const key = acceptedStr; // group by eligibility set
+    const existing = byKey.get(key);
+    if (existing) { existing.count += 1; existing.slots.push(slot); }
+    else {
+      byKey.set(key, {
+        key, slots: [slot], count: 1,
+        accepted: acceptedStr === ALL_POSITIONS ? null : new Set(acceptedStr.split(",")),
+      });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function playerPositions(player: Player): string[] {
+  return player.position.split("/").map(p => p.trim().toUpperCase()).filter(Boolean);
+}
+
+function primaryPosition(player: Player): string {
+  return player.position.split("/")[0].trim().toUpperCase();
+}
+
+function isEligible(player: Player, group: SlotGroup): boolean {
+  if (!group.accepted) return true;
+  return playerPositions(player).some(pos => group.accepted!.has(pos));
+}
+
+// ---------------------------------------------------------------------------
+// Per-player context features (computations carried over from the old
+// model): injury factor, vacated-usage share, confirmed-starter bonus,
+// hot-form-adjusted recency, consistency, star power. All are 0..1-ish
+// features; injury enters the score as ln(factor) and factor 0 removes
+// the player from every group (OUT zeroing).
+// ---------------------------------------------------------------------------
+interface PlayerContext {
+  injuryFactor: number;
+  recency: number;
+  consistency: number;
+  starPower: number;
+  vacatedShare: number;
+  starterBonus: number;
+}
+
+function injuryFactorFor(player: Player): number {
+  const upperStatus = (player.injuryStatus || "").toUpperCase().trim();
+  // OUT/IR: zeroed — excluded from ownership. Questionable: heavily
+  // suppressed (0.15). Doubtful: near-zero (0.05). Probable: slight (0.90).
+  return OUT_STATUSES.has(upperStatus) ? 0
+    : upperStatus === "QUESTIONABLE" || upperStatus === "GTD" ? 0.15
+    : upperStatus === "DOUBTFUL" ? 0.05
+    : upperStatus === "PROBABLE" || upperStatus === "DTD" ? 0.90
+    : 1.0;
+}
+
+function computeContexts(
   players: Player[],
-  sport: string,
   bdlStats?: PlayerStatsMap,
   historyMap?: Map<string, PlayerHistory[]>
-): PlayerPopularityScore[] {
-  const config = getConfig(sport);
-  if (players.length === 0) return [];
+): Map<number, PlayerContext> {
+  const result = new Map<number, PlayerContext>();
+  if (players.length === 0) return result;
 
-  const maxSalary = Math.max(...players.map(p => p.salary));
-  const maxProj = Math.max(...players.map(p => Number(p.projectedPoints) || 0), 1);
-  const maxValue = Math.max(...players.map(p => (Number(p.projectedPoints) || 0) / Math.max(p.salary / 1000, 0.1)), 0.1);
-
-  const posCounts: Record<string, number> = {};
-  players.forEach(p => {
-    const primary = p.position.split("/")[0];
-    posCounts[primary] = (posCounts[primary] || 0) + 1;
-  });
-  const avgPosCount = Object.values(posCounts).reduce((a, b) => a + b, 0) / Math.max(1, Object.keys(posCounts).length);
-
-  const sorted = [...players].sort((a, b) => (Number(b.projectedPoints) || 0) - (Number(a.projectedPoints) || 0));
-  const rankMap = new Map<number, number>();
-  sorted.forEach((p, i) => rankMap.set(p.id, i));
-
-  // Availability: production vacated by OUT teammates flows to the cheaper players left behind.
+  // Availability: production vacated by OUT teammates flows to the players left behind.
   const vacatedByTeam = new Map<string, number>();
   const teamTotals = new Map<string, number>();
   for (const p of players) {
@@ -184,30 +287,13 @@ function computePopularityScores(
       vacatedByTeam.set(p.team, (vacatedByTeam.get(p.team) || 0) + pts);
     }
   }
-  const valuesByPos: Record<string, number[]> = {};
-  for (const p of players) {
-    const pos = p.position.split("/")[0];
-    (valuesByPos[pos] ||= []).push((Number(p.projectedPoints) || 0) / Math.max(p.salary / 1000, 0.1));
-  }
-  const medianValueByPos: Record<string, number> = {};
-  for (const [pos, vals] of Object.entries(valuesByPos)) {
-    const sortedVals = [...vals].sort((a, b) => a - b);
-    medianValueByPos[pos] = sortedVals[Math.floor(sortedVals.length / 2)] || 0;
-  }
+  const maxSalary = Math.max(...players.map(p => p.salary)) || 1;
   const anyConfirmed = players.some(p => p.isConfirmedStarter);
-
   const hasBDL = bdlStats && Object.keys(bdlStats).length > 0;
   const maxBDLFantasy = hasBDL ? Math.max(...Object.values(bdlStats!).map(s => s.fantasyScore), 1) : 1;
 
-  return players.map(player => {
+  for (const player of players) {
     const proj = Number(player.projectedPoints) || 0;
-    const projScore = proj / maxProj;
-
-    const salaryScore = player.salary / (maxSalary || 1);
-
-    const valueRaw = proj / Math.max(player.salary / 1000, 0.1);
-    const valueScore = valueRaw / maxValue;
-
     let recencyScore = 0.5;
     let consistencyScore = 0.5;
     let hotFormMultiplier = 1;
@@ -218,7 +304,6 @@ function computePopularityScores(
         const recentProjs = history.slice(0, 5).map(h => Number(h.projectedPoints) || 0);
         const avg = recentProjs.reduce((a, b) => a + b, 0) / recentProjs.length;
         recencyScore = avg > 0 ? Math.min(1, proj / avg) : 0.5;
-
         // Past results: players who beat their projection lately draw extra attention.
         const scored = history.filter(h => h.actualPoints != null).slice(0, 3);
         if (scored.length >= 2) {
@@ -229,7 +314,6 @@ function computePopularityScores(
             hotFormMultiplier = 1 + (hot - 1) * 0.25;
           }
         }
-
         if (history.length >= 3) {
           const stdDev = Math.sqrt(recentProjs.reduce((sum, v) => sum + (v - avg) ** 2, 0) / recentProjs.length);
           const cv = avg > 0 ? stdDev / avg : 1;
@@ -246,148 +330,205 @@ function computePopularityScores(
       }
     }
 
-    const primaryPos = player.position.split("/")[0];
-    const posChalk = config.positionChalkMultipliers[primaryPos] || 1.0;
-    const scarcity = avgPosCount / Math.max(1, posCounts[primaryPos] || avgPosCount);
-    const scarcityBonus = Math.min(1.2, Math.max(0.85, scarcity));
+    const injuryFactor = injuryFactorFor(player);
 
-    // Injury penalty multiplier applied to raw popularity score.
-    // OUT/IR:        zeroed — excluded from lineup generation, shown at ~0% ownership.
-    // Questionable:  heavily suppressed (0.15) — visible in UI with low projected
-    //                ownership so users can see the player is flagged. Using 0 here
-    //                would zero out the score entirely, misrepresenting field behavior
-    //                and breaking the ownership distribution sum.
-    // Doubtful:      near-zero (0.05) — same reasoning, even more suppressed.
-    // Probable:      slight suppression (0.90) — most Probable players suit up.
-    const outStatuses = OUT_STATUSES;
-    const upperStatus = (player.injuryStatus || "").toUpperCase().trim();
-    const injuryPenalty =
-      outStatuses.has(upperStatus) ? 0
-      : upperStatus === "QUESTIONABLE" || upperStatus === "GTD" ? 0.15
-      : upperStatus === "DOUBTFUL" ? 0.05
-      : upperStatus === "PROBABLE" || upperStatus === "DTD" ? 0.90
-      : 1.0;
-
-    // Value relative to the player's own position (a $3k RB and a $10k QB are judged separately).
-    const posMedian = medianValueByPos[primaryPos] || 0;
-    const valueVsPos = posMedian > 0 ? valueRaw / posMedian : 1;
-    const valuePriceMultiplier = 1 + Math.max(-0.2, Math.min(0.4, (valueVsPos - 1) * 0.5)) * 0.3;
-
-    // Teammate-out bump: only players still active, scaled by how much of the team's output left.
+    // Teammate-out bump: only players still active, cheaper players absorb more.
     const vacated = vacatedByTeam.get(player.team) || 0;
     const teamTotal = teamTotals.get(player.team) || 0;
-    const vacatedShare = teamTotal > 0 ? vacated / teamTotal : 0;
-    const cheapForTeam = player.salary <= (maxSalary || 1) * 0.6 ? 1 : 0.4;
-    const availabilityMultiplier = injuryPenalty === 0 ? 1 : 1 + Math.min(0.3, vacatedShare * 0.8) * cheapForTeam;
+    const rawVacatedShare = teamTotal > 0 ? vacated / teamTotal : 0;
+    const cheapForTeam = player.salary <= maxSalary * 0.6 ? 1 : 0.4;
+    const vacatedShare = injuryFactor === 0 ? 0 : rawVacatedShare * cheapForTeam;
 
-    // Confirmed lineups: once any starters are confirmed, unconfirmed players are less certain.
-    const startMultiplier = player.isConfirmedStarter ? 1.05 : anyConfirmed ? 0.93 : 1;
+    // Confirmed lineups: once any starters are confirmed, unconfirmed players
+    // are less certain (old 1.05 / 0.93 multipliers, as additive bonuses).
+    const starterBonus = player.isConfirmedStarter ? 0.05 : anyConfirmed ? -0.07 : 0;
 
-    const raw = (
-      projScore * config.projectionWeight +
-      salaryScore * config.salaryWeight +
-      valueScore * config.valueWeight +
-      recencyScore * config.recencyWeight +
-      consistencyScore * config.consistencyWeight +
-      starPowerScore * config.starPowerWeight
-    ) * posChalk * scarcityBonus * injuryPenalty
-      * hotFormMultiplier * valuePriceMultiplier * availabilityMultiplier * startMultiplier;
-
-    return {
-      playerId: player.id,
-      player,
-      rawScore: Math.max(0, raw),
-      components: {
-        projection: projScore,
-        salary: salaryScore,
-        value: valueScore,
-        recency: recencyScore,
-        consistency: consistencyScore,
-        starPower: starPowerScore,
-      },
-    };
-  });
-}
-
-function softmaxTransform(scores: PlayerPopularityScore[], temperature: number): { playerId: number; probability: number }[] {
-  if (scores.length === 0) return [];
-
-  const maxScore = Math.max(...scores.map(s => s.rawScore));
-  const scaledScores = scores.map(s => ({
-    playerId: s.playerId,
-    exp: Math.exp((s.rawScore - maxScore) * temperature),
-  }));
-
-  const totalExp = scaledScores.reduce((sum, s) => sum + s.exp, 0) || 1;
-
-  return scaledScores.map(s => ({
-    playerId: s.playerId,
-    probability: s.exp / totalExp,
-  }));
-}
-
-function normalizeOwnership(
-  probabilities: { playerId: number; probability: number }[],
-  sport: string,
-  contestType: ContestType,
-  totalPlayers: number
-): Map<number, number> {
-  const config = getConfig(sport);
-  const ceiling = config.ownershipCeiling[contestType];
-  const floor = config.ownershipFloor;
-
-  const sorted = [...probabilities].sort((a, b) => b.probability - a.probability);
-
-  const rosterSize = getRosterSize(sport);
-  const targetTotal = rosterSize * 100;
-
-  const result = new Map<number, number>();
-
-  for (let i = 0; i < sorted.length; i++) {
-    const { playerId, probability } = sorted[i];
-    let ownership = probability * targetTotal;
-
-    ownership = Math.max(floor, Math.min(ceiling, ownership));
-
-    const seed = Math.sin(playerId * 9301 + 49297) * 0.5 + 0.5;
-    const jitter = 1 + (seed - 0.5) * 0.08;
-    ownership *= jitter;
-
-    ownership = Math.max(floor, Math.min(ceiling, ownership));
-    result.set(playerId, Math.round(ownership * 10) / 10);
+    result.set(player.id, {
+      injuryFactor,
+      recency: Math.max(0, Math.min(1, recencyScore * hotFormMultiplier)),
+      consistency: consistencyScore,
+      starPower: Math.max(0, Math.min(1, starPowerScore)),
+      vacatedShare: Math.max(0, Math.min(1, vacatedShare)),
+      starterBonus,
+    });
   }
-
   return result;
 }
 
-function getRosterSize(sport: string): number {
-  const sizes: Record<string, number> = {
-    NBA: 8, NHL: 8, NFL: 9, MLB: 10, GOLF: 6, SOCCER: 8,
-  };
-  return sizes[sport.toUpperCase()] || 8;
+// Within-group percentile (0..1) with average ranks for ties.
+function percentileMap(ids: number[], values: Map<number, number>): Map<number, number> {
+  const out = new Map<number, number>();
+  const n = ids.length;
+  if (n === 0) return out;
+  if (n === 1) { out.set(ids[0], 0.5); return out; }
+  const sorted = [...ids].sort((a, b) => (values.get(a) || 0) - (values.get(b) || 0));
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && values.get(sorted[j + 1]) === values.get(sorted[i])) j++;
+    const pct = ((i + j) / 2) / (n - 1);
+    for (let k = i; k <= j; k++) out.set(sorted[k], pct);
+    i = j + 1;
+  }
+  return out;
 }
 
+// Cap-and-redistribute (water-filling): cap over-ceiling players, spread the
+// freed mass over uncapped players in proportion to their current values,
+// repeat until stable (max 10 iterations). Preserves the group total.
+function capAndRedistribute(values: Map<number, number>, ceiling: number): Map<number, number> {
+  const out = new Map(values);
+  for (let iter = 0; iter < 10; iter++) {
+    let freed = 0;
+    const capped = new Set<number>();
+    for (const [id, v] of out) {
+      if (v > ceiling) { freed += v - ceiling; out.set(id, ceiling); capped.add(id); }
+    }
+    if (freed <= 1e-9) break;
+    const uncapped = Array.from(out.entries()).filter(([id]) => !capped.has(id));
+    if (uncapped.length === 0) break;
+    const uncappedTotal = uncapped.reduce((s, [, v]) => s + v, 0);
+    for (const [id, v] of uncapped) {
+      const add = uncappedTotal > 0 ? freed * (v / uncappedTotal) : freed / uncapped.length;
+      out.set(id, v + add);
+    }
+  }
+  return out;
+}
+
+// Floor pass in reverse: raise sub-floor players to the floor, taking the
+// deficit from players above the floor in proportion to their excess, but
+// never pushing a donor below the floor or above the ceiling. Best-effort:
+// if the group cannot fund the floor, the shortfall is left as-is and the
+// final per-player clamp decides.
+function applyFloor(values: Map<number, number>, floor: number, ceiling: number, total: number): Map<number, number> {
+  const out = new Map(values);
+  for (let iter = 0; iter < 10; iter++) {
+    let deficit = 0;
+    for (const [id, v] of out) {
+      if (v < floor) { deficit += floor - v; out.set(id, floor); }
+    }
+    if (deficit <= 1e-9) break;
+    const donors = Array.from(out.entries()).filter(([, v]) => v > floor);
+    const excessTotal = donors.reduce((s, [, v]) => s + (v - floor), 0);
+    if (excessTotal <= 1e-9) break;
+    const take = Math.min(deficit, excessTotal);
+    let taken = 0;
+    for (const [id, v] of donors) {
+      const give = take * ((v - floor) / excessTotal);
+      const nv = Math.max(floor, v - give);
+      taken += v - nv;
+      out.set(id, nv);
+    }
+    // Untaken deficit (rounding) is absorbed next iteration or by final clamp.
+    if (taken <= 1e-9) break;
+    void total; void ceiling;
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
-// Calibration against past results. player_history.ownership holds the actual
-// field ownership recorded after earlier slates. We rerun the model on those
-// slates (without the history features, so it cannot see its own answer),
-// compare predicted vs actual by salary tier, and nudge today's output by the
-// shrunken ratio. Needs a minimum sample per tier; otherwise it does nothing.
+// Core per-group model (pre-calibration). Returns ownership per player id.
+// Approximation note: for a group with c_g > 1 slots we use the standard
+// industry approximation contribution_i = 100 * c_g * share_i (share_i from
+// a single softmax draw). This is not sampling-without-replacement exact;
+// the per-group ceiling cap step keeps any player at or under the ceiling.
+// ---------------------------------------------------------------------------
+export function predictOwnershipForPool(
+  players: Player[],
+  sport: string,
+  contestType: ContestType,
+  bdlStats?: PlayerStatsMap,
+  historyMap?: Map<string, PlayerHistory[]>,
+  opts?: { weights?: ModelWeights; temperature?: number }
+): Map<number, number> {
+  const totals = new Map<number, number>();
+  const cfg = getConfig(sport);
+  const model = resolveModel(sport);
+  const w = opts?.weights ?? model.weights;
+  const ceiling = cfg.ownershipCeiling[contestType];
+  const floor = cfg.ownershipFloor;
+  // Temperature convention kept from the old model (sharpness multiplier);
+  // slateSizeFactor applies to it exactly as before.
+  const temperature = (opts?.temperature ?? model.temperature[contestType]) * slateSizeFactor(players, sport);
+  const contexts = computeContexts(players, bdlStats, historyMap);
+
+  for (const p of players) totals.set(p.id, 0);
+
+  for (const group of buildSlotGroups(sport)) {
+    const eligible = players.filter(p =>
+      isEligible(p, group) && (contexts.get(p.id)?.injuryFactor ?? 1) > 0);
+    if (eligible.length === 0) continue;
+
+    const ids = eligible.map(p => p.id);
+    const projVals = new Map(eligible.map(p => [p.id, Number(p.projectedPoints) || 0]));
+    const salaryVals = new Map(eligible.map(p => [p.id, p.salary]));
+    const valueVals = new Map(eligible.map(p => [p.id, (Number(p.projectedPoints) || 0) / Math.max(p.salary / 1000, 0.1)]));
+    const projPct = percentileMap(ids, projVals);
+    const salaryPct = percentileMap(ids, salaryVals);
+    const valuePct = percentileMap(ids, valueVals);
+
+    const scores = new Map<number, number>();
+    for (const p of eligible) {
+      const ctx = contexts.get(p.id)!;
+      const score = w.w_proj * (projPct.get(p.id) ?? 0.5)
+        + w.w_value * (valuePct.get(p.id) ?? 0.5)
+        + w.w_salary * (salaryPct.get(p.id) ?? 0.5)
+        + w.w_recency * ctx.recency
+        + w.w_consistency * ctx.consistency
+        + w.w_star * ctx.starPower
+        + w.w_context * (ctx.vacatedShare + ctx.starterBonus)
+        + Math.log(ctx.injuryFactor);
+      scores.set(p.id, score);
+    }
+
+    const maxScore = Math.max(...scores.values());
+    const exps = new Map<number, number>();
+    let expTotal = 0;
+    for (const [id, s] of scores) {
+      const e = Math.exp((s - maxScore) * temperature);
+      exps.set(id, e); expTotal += e;
+    }
+    if (expTotal <= 0) continue;
+
+    // Group contributions sum to exactly 100 * c_g before capping.
+    const groupTotal = 100 * group.count;
+    const raw = new Map<number, number>();
+    for (const id of ids) raw.set(id, (exps.get(id)! / expTotal) * groupTotal);
+
+    const capped = capAndRedistribute(raw, ceiling);
+    const floored = applyFloor(capped, floor, ceiling, groupTotal);
+
+    for (const [id, v] of floored) totals.set(id, (totals.get(id) ?? 0) + v);
+  }
+
+  // Final per-player clamp; OUT (injury factor 0) players stay exactly 0.
+  for (const p of players) {
+    const ctx = contexts.get(p.id);
+    if (ctx && ctx.injuryFactor === 0) { totals.set(p.id, 0); continue; }
+    const v = totals.get(p.id) ?? 0;
+    totals.set(p.id, Math.max(floor, Math.min(100, v)));
+  }
+  return totals;
+}
+
+// ---------------------------------------------------------------------------
+// Calibration against past results, grouped by primary POSITION (was salary
+// tier). player_history.ownership holds actual field ownership; we replay
+// the NEW model on those slates (pseudo-players, no history features so it
+// cannot see its own answer), compare predicted vs actual per position,
+// and nudge today's output by the shrunken ratio. Same shrinkage as before:
+// MIN 15 samples per group, SHRINK_K 30, clamp [0.6, 1.6].
 // ---------------------------------------------------------------------------
 const CALIBRATION_TTL_MS = 6 * 60 * 60 * 1000;
-const MIN_TIER_SAMPLES = 15;
+const MIN_POSITION_SAMPLES = 15;
 const SHRINK_K = 30;
-const calibrationCache = new Map<string, { expires: number; tiers: number[] }>();
+const calibrationCache = new Map<string, { expires: number; factors: Map<string, number> }>();
 
-function salaryTier(salaryShare: number): number {
-  return salaryShare < 0.45 ? 0 : salaryShare < 0.6 ? 1 : salaryShare < 0.8 ? 2 : 3;
-}
-
-function buildCalibration(history: PlayerHistory[], sport: string, contestType: ContestType): number[] {
-  const neutral = [1, 1, 1, 1];
+function buildCalibration(history: PlayerHistory[], sport: string, contestType: ContestType): Map<string, number> {
+  const factors = new Map<string, number>();
   const withOwn = history.filter(h => h.ownership != null && Number(h.ownership) > 0);
-  if (withOwn.length < MIN_TIER_SAMPLES) return neutral;
+  if (withOwn.length < MIN_POSITION_SAMPLES) return factors;
   const scale = Math.max(...withOwn.map(h => Number(h.ownership))) <= 1 ? 100 : 1;
 
   const bySlate = new Map<string, PlayerHistory[]>();
@@ -397,10 +538,9 @@ function buildCalibration(history: PlayerHistory[], sport: string, contestType: 
     bySlate.get(key)!.push(h);
   }
 
-  const config = getConfig(sport);
-  const predicted = [0, 0, 0, 0];
-  const actual = [0, 0, 0, 0];
-  const counts = [0, 0, 0, 0];
+  const predicted = new Map<string, number>();
+  const actual = new Map<string, number>();
+  const counts = new Map<string, number>();
 
   for (const rows of Array.from(bySlate.values())) {
     if (rows.length < 12) continue;
@@ -412,34 +552,33 @@ function buildCalibration(history: PlayerHistory[], sport: string, contestType: 
       fanDuelPlayerId: null, yahooPlayerId: null, fanDuelSalary: null, yahooSalary: null,
       isConfirmedStarter: false,
     })) as Player[];
-    const scores = computePopularityScores(pseudo, sport);
-    const probs = softmaxTransform(scores, config.softmaxTemperature[contestType] * slateSizeFactor(pseudo, sport));
-    const pred = normalizeOwnership(probs, sport, contestType, pseudo.length);
-    const maxSalary = Math.max(...pseudo.map(p => p.salary)) || 1;
+    const pred = predictOwnershipForPool(pseudo, sport, contestType);
     pseudo.forEach((p, i) => {
-      const tier = salaryTier(p.salary / maxSalary);
-      predicted[tier] += pred.get(p.id) ?? 0;
-      actual[tier] += Number(rows[i].ownership) * scale;
-      counts[tier] += 1;
+      const pos = primaryPosition(p);
+      predicted.set(pos, (predicted.get(pos) || 0) + (pred.get(p.id) ?? 0));
+      actual.set(pos, (actual.get(pos) || 0) + Number(rows[i].ownership) * scale);
+      counts.set(pos, (counts.get(pos) || 0) + 1);
     });
   }
 
-  return predicted.map((pred, t) => {
-    if (counts[t] < MIN_TIER_SAMPLES || pred <= 0) return 1;
-    const raw = actual[t] / pred;
-    const shrunk = 1 + (raw - 1) * (counts[t] / (counts[t] + SHRINK_K));
-    return Math.max(0.6, Math.min(1.6, shrunk));
-  });
+  for (const [pos, count] of counts) {
+    const pred = predicted.get(pos) || 0;
+    if (count < MIN_POSITION_SAMPLES || pred <= 0) continue;
+    const raw = (actual.get(pos) || 0) / pred;
+    const shrunk = 1 + (raw - 1) * (count / (count + SHRINK_K));
+    factors.set(pos, Math.max(0.6, Math.min(1.6, shrunk)));
+  }
+  return factors;
 }
 
-function getCalibration(history: PlayerHistory[], sport: string, contestType: ContestType): number[] {
+function getCalibration(history: PlayerHistory[], sport: string, contestType: ContestType): Map<string, number> {
   const key = `${sport.toUpperCase()}:${contestType}`;
   const hit = calibrationCache.get(key);
-  if (hit && hit.expires > Date.now()) return hit.tiers;
-  let tiers = [1, 1, 1, 1];
-  try { tiers = buildCalibration(history, sport, contestType); } catch { /* calibration is best-effort */ }
-  calibrationCache.set(key, { expires: Date.now() + CALIBRATION_TTL_MS, tiers });
-  return tiers;
+  if (hit && hit.expires > Date.now()) return hit.factors;
+  let factors = new Map<string, number>();
+  try { factors = buildCalibration(history, sport, contestType); } catch { /* calibration is best-effort */ }
+  calibrationCache.set(key, { expires: Date.now() + CALIBRATION_TTL_MS, factors });
+  return factors;
 }
 
 export interface OwnershipResult {
@@ -472,7 +611,6 @@ export async function calculateOwnership(
   if (players.length === 0) return [];
 
   const config = getConfig(sport);
-  const temperature = config.softmaxTemperature[contestType];
 
   let historyMap: Map<string, PlayerHistory[]> | undefined;
   let historyRows: PlayerHistory[] = [];
@@ -491,17 +629,18 @@ export async function calculateOwnership(
   } catch {
   }
 
-  const popularityScores = computePopularityScores(players, sport, bdlStats, historyMap);
-  const probabilities = softmaxTransform(popularityScores, temperature * slateSizeFactor(players, sport));
-  const ownershipMap = normalizeOwnership(probabilities, sport, contestType, players.length);
+  const baseOwnership = predictOwnershipForPool(players, sport, contestType, bdlStats, historyMap);
 
-  const tierMultipliers = getCalibration(historyRows, sport, contestType);
-  const poolMaxSalary = Math.max(...players.map(p => p.salary)) || 1;
+  // Position calibration, applied after summing groups, then re-clamped to
+  // the ceiling. OUT players (injury factor 0) stay at exactly 0.
+  const calibration = getCalibration(historyRows, sport, contestType);
   const ceiling = config.ownershipCeiling[contestType];
+  const contexts = computeContexts(players, bdlStats, historyMap);
   const calibrated = new Map<number, number>();
   for (const p of players) {
-    const base = ownershipMap.get(p.id) ?? config.ownershipFloor;
-    const adj = base * tierMultipliers[salaryTier(p.salary / poolMaxSalary)];
+    if ((contexts.get(p.id)?.injuryFactor ?? 1) === 0) { calibrated.set(p.id, 0); continue; }
+    const base = baseOwnership.get(p.id) ?? config.ownershipFloor;
+    const adj = base * (calibration.get(primaryPosition(p)) ?? 1);
     calibrated.set(p.id, Math.round(Math.max(config.ownershipFloor, Math.min(ceiling, adj)) * 10) / 10);
   }
 
@@ -524,8 +663,8 @@ export async function calculateOwnership(
       position: player.position,
       salary: player.salary,
       projectedPoints: Number(player.projectedPoints) || 0,
-      projectedOwnership: ownership,
       ownershipTier: assignTier(ownership),
+      projectedOwnership: ownership,
       ownershipSource: source,
       ownershipSourceLabel: source === "supplied" ? SUPPLIED_OWNERSHIP_LABEL : "Modeled ownership estimate",
     };
@@ -545,8 +684,25 @@ export function computeOwnershipForPlayers(
   }));
 }
 
+// Compatible shape for existing display/debug callers: legacy fields are
+// retained (temperature/weights reflect the effective fitted model), and the
+// effective weights/temperature are exposed directly.
 export function getOwnershipConfig(sport: string) {
-  return getConfig(sport);
+  const cfg = getConfig(sport);
+  const model = resolveModel(sport);
+  return {
+    ...cfg,
+    projectionWeight: model.weights.w_proj,
+    salaryWeight: model.weights.w_salary,
+    valueWeight: model.weights.w_value,
+    recencyWeight: model.weights.w_recency,
+    consistencyWeight: model.weights.w_consistency,
+    starPowerWeight: model.weights.w_star,
+    contextWeight: model.weights.w_context,
+    softmaxTemperature: model.temperature,
+    temperature: model.temperature,
+    weights: model.weights,
+  };
 }
 
 export function getSupportedSports(): string[] {
