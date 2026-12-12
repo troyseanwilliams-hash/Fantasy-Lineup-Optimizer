@@ -9,8 +9,15 @@ export default {
         lg: ".5625rem", /* 9px */
         md: ".375rem", /* 6px */
         sm: ".1875rem", /* 3px */
+        xl: "0.75rem", /* 12px */
       },
       colors: {
+        surface: {
+          0: "#0A0A0C",
+          1: "#141416",
+          2: "#1E1E22",
+          3: "#26262B",
+        },
         volt: {
           50: "#FAFFEB",
           100: "#F4FFC9",
@@ -101,6 +108,15 @@ export default {
         mono: ["var(--font-mono)"],
         archivo: ["Archivo", "Inter", "sans-serif"],
         anton: ["Anton", "Archivo", "sans-serif"],
+      },
+      fontSize: {
+        display: ["3.5rem", { lineHeight: "1.0", letterSpacing: "0.01em" }],
+        h1: ["2.25rem", { lineHeight: "1.1", fontWeight: "800" }],
+        h2: ["1.5rem", { lineHeight: "1.2", fontWeight: "700" }],
+        h3: ["1.125rem", { lineHeight: "1.3", fontWeight: "700" }],
+        body: ["0.875rem", { lineHeight: "1.5" }],
+        "body-sm": ["0.8125rem", { lineHeight: "1.45" }],
+        caption: ["0.6875rem", { lineHeight: "1.4", fontWeight: "600", letterSpacing: "0.08em" }],
       },
       keyframes: {
         "accordion-down": {
