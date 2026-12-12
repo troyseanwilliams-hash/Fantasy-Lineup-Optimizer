@@ -543,7 +543,11 @@ app.use((req, res, next) => {
             console.error("Startup winning lineup fixes failed:", err);
           }
 
-          await seedDatabase();
+          try {
+            await seedDatabase();
+          } catch (err) {
+            console.error('[Startup] seedDatabase failed:' + err);
+          }
           log("Startup seed check completed", "cron");
 
           try {
@@ -551,6 +555,16 @@ app.use((req, res, next) => {
             if (deactivated > 0) log(`Startup: deactivated ${deactivated} stale slate(s)`, "cron");
           } catch (err) {
             console.error("Startup slate deactivation failed:", err);
+          }
+
+          try {
+            const allSlates = await storage.getSlates();
+            const activeDK = allSlates.filter((s: any) => s.platform === 'draftkings' && s.isActive !== false);
+            const perSport = activeDK.reduce((acc: Record<string, number>, s: any) => { acc[s.sport] = (acc[s.sport] || 0) + 1; return acc; }, {});
+            const perSportStr = Object.entries(perSport).map(([s, c]) => `${s}: ${c}`).join(', ') || 'none';
+            console.log('[Startup] Active DK slates: ' + activeDK.length + ' (' + perSportStr + ')');
+          } catch (err) {
+            console.error('[Startup] DK slate inventory failed:' + err);
           }
 
           try {
