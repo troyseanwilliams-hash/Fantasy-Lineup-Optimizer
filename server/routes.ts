@@ -749,6 +749,73 @@ export async function registerRoutes(
     return res.sendStatus(204);
   });
 
+  app.post("/api/slates/:slateId/favorite-stacks/:id/build-lineups", async (req, res) => {
+    const userId = getSessionUserId(req);
+    if (!userId) return res.status(401).json({ message: "Not authenticated" });
+    const slateId = Number(req.params.slateId);
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(slateId) || slateId <= 0 || !Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ message: "Invalid favorite stack ID" });
+    }
+    const count = req.body?.count === undefined || req.body?.count === null ? 5 : Number(req.body.count);
+    if (!Number.isInteger(count) || count < 1 || count > 20) {
+      return res.status(400).json({ message: "count must be an integer between 1 and 20" });
+    }
+    const slate = await storage.getSlate(slateId);
+    if (!slate) return res.status(404).json({ message: "Slate not found" });
+    if (!isClassicSlate(slate)) {
+      return res.status(400).json({ message: "Lineup building is available only for classic slates." });
+    }
+    const stack: any = (await storage.getFavoriteStacks(userId, slateId)).find((s: any) => s.id === id);
+    if (!stack) return res.status(404).json({ message: "Favorite stack not found" });
+    const allPlayers = await storage.getPlayersBySlate(slateId);
+    const pool: Player[] = allPlayers as Player[];
+    const config = resolveSlateConfig(slate);
+    const baseConstraints: any = {};
+    const lockedIds = new Set<number>();
+    const isPlayersKind = stack.kind === "players";
+    if (isPlayersKind) {
+      const poolIds = new Set(pool.map((p) => p.id));
+      if (!stack.playerIds.every((pid: number) => poolIds.has(pid))) {
+        return res.status(400).json({ message: "This stack contains a player who is no longer in the slate pool. Re-save the stack." });
+      }
+      baseConstraints.lockedPlayerIds = [...stack.playerIds];
+      stack.playerIds.forEach((pid: number) => lockedIds.add(pid));
+    } else {
+      const gameKey = normalizeStackGameKey(stack.gameKey);
+      if (!gameKey) {
+        return res.status(400).json({ message: "This game stack is missing its game key. Re-save the stack." });
+      }
+      baseConstraints.stackAlternatives = [{ kind: "game", gameKey }];
+      baseConstraints.stackGameKeys = [gameKey];
+    }
+    const deadline = Date.now() + 20000;
+    const maxAttempts = count * 8;
+    const seen = new Set<string>();
+    const lineups: { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[] = [];
+    for (let attempt = 0; attempt < maxAttempts && lineups.length < count && Date.now() < deadline; attempt++) {
+      const poolForAttempt: Player[] = attempt === 0 ? pool : pool.map((p) => lockedIds.has(p.id) ? p : { ...p, projectedPoints: String(Math.max(0, Number(p.projectedPoints) * (1 + (Math.random() * 0.08 - 0.04)))) });
+      const result: any = solveLineup(poolForAttempt, { ...baseConstraints, contestType: "gpp", deterministicObjective: attempt === 0 }, slate.sport, "draftkings", undefined, { deadline, timeoutMs: 2000 });
+      if (!result || result.error || !Array.isArray(result.lineup) || result.lineup.length === 0) continue;
+      const lineup: Player[] = result.lineup;
+      const sortedKey = lineup.map((p: Player) => p.id).slice().sort((a: number, b: number) => a - b).join(",");
+      if (seen.has(sortedKey)) continue;
+      seen.add(sortedKey);
+      const totalSalary = Number(result.totalSalary ?? lineup.reduce((sum: number, p: Player) => sum + Number((p as any).salary ?? 0), 0));
+      if (lineup.length !== config.rosterSize) continue;
+      if (totalSalary > config.salaryCap) continue;
+      const assigned = assignPlayersToSlots(lineup, config.slots, slate.sport);
+      const fillsEverySlot = config.slots.every((slot: string) => Boolean(assigned[slot]));
+      if (!fillsEverySlot) continue;
+      const totalProjectedPoints = Number(result.totalProjectedPoints ?? lineup.reduce((sum: number, p: Player) => sum + Number(p.projectedPoints ?? 0), 0));
+      lineups.push({ playerIds: lineup.map((p: Player) => p.id), totalSalary, totalProjectedPoints });
+    }
+    if (lineups.length === 0) {
+      return res.status(400).json({ message: "Could not build a valid lineup around this stack for this slate." });
+    }
+    return res.json({ requested: count, built: lineups.length, lineups });
+  });
+
   // DraftKings publishes several independent groups for the same kickoff.
   // This endpoint gives the optimizer/UI the live featured target and keeps
   // every alternate group addressable by its own draftGroupId.  A caller may

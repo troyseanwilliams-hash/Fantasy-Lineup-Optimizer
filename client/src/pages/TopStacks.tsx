@@ -4,6 +4,8 @@ import { ArrowRight, Check, ChevronDown, CircleAlert, Loader2, Plus, Sparkles, S
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSlates, useSlatePlayers } from "@/hooks/use-slates";
 import { FavoriteStack, useCreateFavoriteStack, useDeleteFavoriteStack, useFavoriteStacks } from "@/hooks/use-favorite-stacks";
+import { getPlatformConfig, assignPlayersToSlots } from "@shared/platform-config";
+import { formatResolvedPlayer, exportFilename, csvEscape } from "@/lib/resolve-export-players";
 
 type Player = { id: number; name: string; team: string; opponent?: string | null; position: string; projection?: number | string | null; projectedPoints?: number | string | null; gameInfo?: string | null; gameKey?: string | null };
 type SlateLike = { id: number; name?: string; sport?: string; platform?: string; isMain?: boolean; gameType?: string };
@@ -33,6 +35,78 @@ export default function TopStacks() {
   }, [classicSlates, slateId, slateIdFromUrl]);
 
   const { data: rawPlayers, isLoading: playersLoading, error: playersError } = useSlatePlayers(slateId ?? 0);
+  const sport = (selectedSlate as any)?.sport ?? "NFL";
+  const playersById = useMemo(() => {
+    const map: Record<number, any> = {};
+    for (const p of (rawPlayers ?? []) as any[]) map[p.id] = p;
+    return map;
+  }, [rawPlayers]);
+  const [buildCounts, setBuildCounts] = useState<Record<number, number>>({});
+  const [builtLineupsByStack, setBuiltLineupsByStack] = useState<Record<number, { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[]>>({});
+  const [activeBuiltStackId, setActiveBuiltStackId] = useState<number | null>(null);
+  const buildLineups = useMutation({
+    mutationFn: async ({ favoriteId, count }: { favoriteId: number; count: number }) => {
+      const res = await fetch(`/api/slates/${slateId}/favorite-stacks/${favoriteId}/build-lineups`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ count }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any)?.message || "Failed to build lineups");
+      }
+      return res.json();
+    },
+    onSuccess: (data: any, variables: { favoriteId: number }) => {
+      const list = (data?.lineups ?? []) as { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[];
+      setBuiltLineupsByStack((prev) => ({ ...prev, [variables.favoriteId]: list }));
+      setActiveBuiltStackId(variables.favoriteId);
+    },
+  });
+  const saveBuiltLineup = useMutation({
+    mutationFn: async (playerIds: number[]) => {
+      const res = await fetch("/api/lineups", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ slateId, sport, platform: "draftkings", playerIds, contestType: "gpp" }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any)?.message || "Failed to save lineup");
+      }
+      return res.json().catch(() => ({}));
+    },
+    onSuccess: () => setNotice("Lineup saved."),
+  });
+  const saveAllBuiltLineups = async (playerIdLists: number[][]) => {
+    for (const playerIds of playerIdLists) {
+      await saveBuiltLineup.mutateAsync(playerIds);
+    }
+  };
+  const exportBuiltCSV = (lineupsToExport: { playerIds: number[] }[]) => {
+    const config = getPlatformConfig(sport as any, "draftkings");
+    const header = config.slots.join(",");
+    const rows = lineupsToExport.map((lineup) => {
+      const lineupPlayers = lineup.playerIds.map((pid) => playersById[pid]).filter(Boolean);
+      const assigned = assignPlayersToSlots(lineupPlayers, config.slots, sport);
+      return config.slots.map((slot) => {
+        const player: any = assigned[slot];
+        return csvEscape(player ? formatResolvedPlayer(player, "draftkings") : "");
+      }).join(",");
+    });
+    const csv = [header, ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = exportFilename(selectedSlate as any, sport, "draftkings", "stack-lineups");
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
   const players = (rawPlayers ?? []) as unknown as Player[];
   const games = useMemo<Game[]>(() => {
     const grouped = new Map<string, Player[]>();
@@ -140,6 +214,55 @@ export default function TopStacks() {
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5"><div className="mb-4 flex items-center justify-between"><div><div className="text-[10px] font-black uppercase tracking-[.18em] text-emerald-400">Your slate plan</div><h2 className="mt-1 font-black text-white">Favorites</h2></div><span className="rounded-full bg-slate-800 px-2 py-1 text-xs font-black text-slate-400">{favorites.length}</span></div>
             {favoritesLoading ? <div className="space-y-3"><div className="h-12 animate-pulse rounded bg-slate-800" /><div className="h-12 animate-pulse rounded bg-slate-800" /></div> : favoritesError ? <p className="text-sm text-rose-300">Saved stacks could not be loaded.</p> : favorites.length === 0 ? <p className="py-5 text-center text-sm leading-6 text-slate-500">Star a game or save an exact stack to send it to Sim.</p> : <div className="space-y-2">{favorites.map((favorite) => <div key={favorite.id} className="group flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><Users className="h-4 w-4 shrink-0 text-emerald-400" /><div className="min-w-0 flex-1"><div className="truncate text-xs font-black text-slate-200">{favorite.name}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{favorite.kind === "game" ? "Game" : `${favorite.playerIds.length}-player stack`}{favorite.lineupPercent != null ? ` · ${favorite.lineupPercent}% of lineups` : ""}</div></div><div className="flex shrink-0 items-center gap-1"><input type="number" min={1} max={100} placeholder="-%" defaultValue={favorite.lineupPercent ?? ""} className="w-12 rounded border border-slate-800 bg-slate-900 px-1 py-1 text-center text-[11px] font-bold text-slate-200 outline-none focus:border-emerald-500" aria-label={`Lineup percent for ${favorite.name}`} onBlur={(event) => { const value = event.currentTarget.value.trim(); const lineupPercent = value === "" ? null : Number(value); if (lineupPercent !== null && (!Number.isInteger(lineupPercent) || lineupPercent < 1 || lineupPercent > 100)) { event.currentTarget.value = favorite.lineupPercent ?? ""; return; } if (lineupPercent === (favorite.lineupPercent ?? null)) return; updateFavoritePercent.mutate({ id: favorite.id, lineupPercent }, { onError: (error) => setNotice(error.message) }); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span className="text-[10px] font-bold text-slate-500">%</span></div><button onClick={() => deleteFavorite.mutate(favorite.id, { onError: (error) => setNotice(error.message) })} className="p-1 text-slate-500 hover:text-rose-400" aria-label={`Remove ${favorite.name}`}><Trash2 className="h-4 w-4" /></button></div>)}</div>}
             {favorites.length > 0 && selectedSlate && <Link href={`/optimizer-pro/${selectedSlate.id}?useFavoriteStacks=1`} className="mt-5 flex h-11 items-center justify-center gap-2 rounded-lg border border-emerald-500/50 text-sm font-black text-emerald-300 transition-colors hover:bg-emerald-500/10">Use favorites in Sim <ArrowRight className="h-4 w-4" /></Link>}
+            {favorites.length > 0 && selectedSlate && (
+              <div className="mt-5 space-y-3">
+                {favorites.map((favorite: any) => (
+                  <div key={favorite.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-white/10 p-3">
+                    <span className="text-sm font-bold">{favorite.name}</span>
+                    <input type="number" min={1} max={20} value={buildCounts[favorite.id] ?? 5} onChange={(e) => setBuildCounts((prev) => ({ ...prev, [favorite.id]: Number(e.target.value) }))} className="w-20 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-sm" aria-label="Lineup count" />
+                    <button type="button" disabled={buildLineups.isPending} onClick={() => buildLineups.mutate({ favoriteId: favorite.id, count: buildCounts[favorite.id] ?? 5 })} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">
+                      {buildLineups.isPending ? "Building..." : "Build lineups"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {activeBuiltStackId != null && (builtLineupsByStack[activeBuiltStackId]?.length ?? 0) > 0 && (() => {
+              const activeStack: any = favorites.find((f: any) => f.id === activeBuiltStackId);
+              const activeLineups = builtLineupsByStack[activeBuiltStackId] ?? [];
+              const config = getPlatformConfig(sport, "draftkings");
+              return (
+                <div className="mt-6 space-y-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <h3 className="text-base font-black">{activeStack?.name ?? "Stack"} - built lineups</h3>
+                    <button type="button" onClick={() => saveAllBuiltLineups(activeLineups.map((l) => l.playerIds))} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">Save all</button>
+                    <button type="button" onClick={() => exportBuiltCSV(activeLineups)} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">Export CSV</button>
+                  </div>
+                  {activeLineups.map((lineup, lineupIdx) => {
+                    const lineupPlayers = lineup.playerIds.map((pid) => playersById[pid]).filter(Boolean);
+                    const assignedForLineup = assignPlayersToSlots(lineupPlayers, config.slots, sport);
+                    const displayPlayers = config.slots.map((slot: string) => assignedForLineup[slot]).filter(Boolean) as any[];
+                    return (
+                      <div key={lineupIdx} className="rounded-lg border border-white/10 p-4">
+                        <div className="space-y-1">
+                          {displayPlayers.map((p: any) => (
+                            <div key={p.id} className="flex items-center justify-between text-sm">
+                              <span>{p.name} <span className="opacity-60">{p.position}</span></span>
+                              <span>${Number(p.salary).toLocaleString()}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="mt-3 flex items-center justify-between text-sm font-bold">
+                          <span>Salary: ${Number(lineup.totalSalary).toLocaleString()}</span>
+                          <span>Projection: {Number(lineup.totalProjectedPoints).toFixed(2)}</span>
+                        </div>
+                        <button type="button" disabled={saveBuiltLineup.isPending} onClick={() => saveBuiltLineup.mutate(lineup.playerIds)} className="mt-3 rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">Save lineup</button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         </aside>
       </div>}
