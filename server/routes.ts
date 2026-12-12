@@ -1192,12 +1192,15 @@ export async function registerRoutes(
     if (draftables.length === 0) return players;
 
     const liveStatuses = new Map<number, string>();
+    const liveHealthyIds = new Set<number>();
     const liveStarters = new Set<number>();
     for (const d of draftables) {
       if (!d.draftableId) continue;
       const mapped = mapDKStatus(d.status || "", d.newsStatus || "");
       if (mapped.injuryStatus !== "Healthy") {
         liveStatuses.set(d.draftableId, mapped.injuryStatus);
+      } else {
+        liveHealthyIds.add(d.draftableId);
       }
       if (isPlayerConfirmedStarter(d)) {
         liveStarters.add(d.draftableId);
@@ -1211,7 +1214,7 @@ export async function registerRoutes(
       } catch {}
     }
 
-    if (liveStatuses.size === 0 && liveStarters.size === 0 && espnStarters.size === 0) return players;
+    if (liveStatuses.size === 0 && liveHealthyIds.size === 0 && liveStarters.size === 0 && espnStarters.size === 0) return players;
     return players.map(p => {
       // Practice-squad status is a derived ESPN roster exclusion.  DK's
       // healthy/empty status must never clear its marker (or restore it into
@@ -1234,11 +1237,9 @@ export async function registerRoutes(
       if (liveStatus) {
         updated.injuryStatus = liveStatus;
         updated.injuryDetail = liveStatus;
-      } else if (isPlayerOut(p.injuryStatus) || p.injuryStatus === "Questionable" || p.injuryStatus === "Doubtful" || p.injuryStatus === "Probable" || p.injuryStatus === "GTD" || p.injuryStatus === "DTD") {
-        if (!liveStatuses.has(p.draftKingsPlayerId)) {
-          updated.injuryStatus = null;
-          updated.injuryDetail = null;
-        }
+      } else if ((isPlayerOut(p.injuryStatus) || p.injuryStatus === "Questionable" || p.injuryStatus === "Doubtful" || p.injuryStatus === "Probable" || p.injuryStatus === "GTD" || p.injuryStatus === "DTD") && liveHealthyIds.has(p.draftKingsPlayerId)) {
+        updated.injuryStatus = null;
+        updated.injuryDetail = null;
       }
       return updated;
     });
@@ -7248,6 +7249,29 @@ export function solveLineup(
       p.injuryDetail !== NFL_PRACTICE_SQUAD_DETAIL &&
       !isGolfMissedCutMarker(p.injuryDetail),
   );
+  const availablePoolIds = new Set(availablePool.map(p => p.id));
+  const missingLockedPlayerIds = constraints.lockedPlayerIds.filter(
+    id => !availablePoolIds.has(id),
+  );
+  if (missingLockedPlayerIds.length > 0) {
+    return {
+      error: `Locked player ${missingLockedPlayerIds.join(", ")} is excluded or not in the pool and cannot be used.`,
+      lineup: [],
+      totalSalary: 0,
+      totalProjectedPoints: 0,
+    };
+  }
+  const lockedOutPlayer = availablePool.find(
+    p => constraints.lockedPlayerIds.includes(p.id) && isPlayerOut(p.injuryStatus),
+  );
+  if (lockedOutPlayer) {
+    return {
+      error: `Locked player ${lockedOutPlayer.name} is OUT and cannot be used.`,
+      lineup: [],
+      totalSalary: 0,
+      totalProjectedPoints: 0,
+    };
+  }
   const requiredPositionMessage = minProjectionRequiredPositionMessage(
     availablePool,
     constraints.minProjection,
@@ -7661,6 +7685,27 @@ export function solveLineup(
 
   const totalSalary = selectedPlayers.reduce((sum, p) => sum + p.salary, 0);
   const totalPoints = selectedPlayers.reduce((sum, p) => sum + Number(p.projectedPoints), 0);
+
+  const effectiveMaxSalary = model.constraints.salary?.max;
+  const effectiveMinSalary = model.constraints.salary?.min;
+  if ((effectiveMaxSalary !== undefined && totalSalary > effectiveMaxSalary) || (effectiveMinSalary !== undefined && totalSalary < effectiveMinSalary)) {
+    return { error: `Salary validation failed: got ${totalSalary}, need ${effectiveMinSalary ?? 0} to ${effectiveMaxSalary ?? "unlimited"}`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
+  }
+  const selectedPlayerIdSet = new Set(selectedPlayers.map(p => p.id));
+  const missingLockedSelected = constraints.lockedPlayerIds.filter(id => !selectedPlayerIdSet.has(id));
+  if (missingLockedSelected.length > 0) {
+    return { error: `Locked player ${missingLockedSelected.join(", ")} is excluded or not in the pool and cannot be used.`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
+  }
+  for (const [key, constraint] of Object.entries(config.positionConstraints)) {
+    const positionConstraint: any = constraint as any;
+    const positionCount = selectedPlayers.reduce((sum, p) => sum + (Number(model.variables[`p${p.id}`]?.[key]) || 0), 0);
+    if ((positionConstraint.equal !== undefined && positionCount !== positionConstraint.equal) || (positionConstraint.min !== undefined && positionCount < positionConstraint.min) || (positionConstraint.max !== undefined && positionCount > positionConstraint.max)) {
+      return { error: `Position validation failed for ${key}: got ${positionCount}.`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
+    }
+  }
+  if (Object.values(slotAssignment).filter(Boolean).length < config.rosterSize) {
+    return { error: "Could not assign all players to valid roster positions. Try adjusting your player pool.", lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
+  }
 
   return {
     lineup: selectedPlayers,
