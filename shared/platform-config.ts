@@ -34,15 +34,10 @@ export const PROPS_ACTIVE_SPORTS: Sport[] = ACTIVE_SPORTS.filter((s) => PROPS_SU
 /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
 export const FEATURE_VISIBILITY = {
   draftHub: false,
-  propBets: false,
 } as const;
 /**
- * Site-wide Coming Soon. While true, everyone except admins and paying subscribers
- * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep
- * running. Flip to false to relaunch.
- * Subscribers bypass the gate by tier CODE, not product name: tier code "star"
- * (Sharpshooter) and tier code "pro" (Champion) bypass. Do not mistake the product
- * names "Sharpshooter" / "Champion" for tier values; the gate checks "star" / "pro".
+ * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)
+ * sees the Coming Soon page with an email signup. Server jobs, webhooks and cron keep running. Flip to false to relaunch.
  */
 export const SITE_COMING_SOON = true;
 /** Keep false to block public account creation while existing users can sign in. */
@@ -59,6 +54,17 @@ export interface PlatformConfig {
   positionConstraints: Record<string, { min?: number; max?: number; equal?: number }>;
   aggregateConstraints?: Record<string, { min?: number; max?: number }>;
   positionFilters: string[];
+}
+
+export interface StoredRosterConstruction {
+  slots: string[];
+  positionConstraints: Record<string, { min?: number; max?: number; equal?: number }>;
+  aggregateConstraints?: Record<string, { min?: number; max?: number }>;
+  rosterSize: number;
+  salaryCap: number;
+  positionFilters?: string[];
+  source: string;
+  capturedAt: string;
 }
 
 export const PLATFORM_CONFIGS: Record<string, Record<string, PlatformConfig>> = {
@@ -381,6 +387,35 @@ export function getPlatformConfig(sport: string, platform: Platform): PlatformCo
   const config = sportConfigs[platform];
   if (!config) throw new Error(`Unsupported platform: ${platform} for sport: ${sport}`);
   return config;
+}
+
+export function resolveSlateConfig(
+  slate: { sport: string; platform: string; rosterConstruction?: unknown; salaryCap?: number | null },
+  platformOverride?: Platform,
+): PlatformConfig {
+  const base = getPlatformConfig(slate.sport as Sport, (platformOverride ?? slate.platform) as Platform);
+  try {
+    const stored = slate.rosterConstruction as StoredRosterConstruction | null;
+    const valid =
+      stored &&
+      Array.isArray(stored.slots) &&
+      stored.slots.length > 0 &&
+      stored.rosterSize === stored.slots.length &&
+      stored.positionConstraints &&
+      typeof stored.positionConstraints === "object";
+    if (!valid || !stored) return base;
+    return {
+      ...base,
+      slots: stored.slots,
+      positionConstraints: stored.positionConstraints,
+      aggregateConstraints: stored.aggregateConstraints ?? base.aggregateConstraints,
+      rosterSize: stored.rosterSize,
+      salaryCap: stored.salaryCap ?? slate.salaryCap ?? base.salaryCap,
+      positionFilters: stored.positionFilters ?? base.positionFilters,
+    };
+  } catch {
+    return base;
+  }
 }
 
 export function getSlotDisplayName(slot: string): string {
