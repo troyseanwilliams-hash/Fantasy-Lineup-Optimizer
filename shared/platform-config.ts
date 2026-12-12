@@ -34,6 +34,7 @@ export const PROPS_ACTIVE_SPORTS: Sport[] = ACTIVE_SPORTS.filter((s) => PROPS_SU
 /** User-facing product promotion visibility. Routes and entitlements remain available when hidden. */
 export const FEATURE_VISIBILITY = {
   draftHub: false,
+  propBets: false,
 } as const;
 /**
  * Site-wide Coming Soon. While true, everyone except admins and paying subscribers (Sharpshooter / Champion)

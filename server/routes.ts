@@ -13,7 +13,7 @@ import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, FEATURE_VISIBILITY, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
 import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
 import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
@@ -6647,7 +6647,7 @@ export async function registerRoutes(
     const allProps = await storage.getPropsByDate(today, sport);
     // Nothing for today yet (new day, or the server slept through the hourly
     // run): start a refresh in the background; the page polls until it lands.
-    const refreshing = allProps.length === 0 ? ensureTodaysProps(today) : false;
+    const refreshing = FEATURE_VISIBILITY.propBets && allProps.length === 0 ? ensureTodaysProps(today) : false;
 
     const sorted = allProps.sort(comparePropValue);
 
@@ -6896,6 +6896,7 @@ function propsRefreshIntervalMs(): number {
 }
 
 export function generateDailyProps(date: string, opts: { force?: boolean } = {}): Promise<void> {
+  if (!FEATURE_VISIBILITY.propBets) return Promise.resolve();
   if (propsRefreshInFlight) return propsRefreshInFlight;
   propsRefreshInFlight = refreshDailyProps(date, opts)
     .catch(err => console.error("[Props] refresh failed:", err))

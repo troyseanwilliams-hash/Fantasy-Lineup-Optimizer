@@ -250,12 +250,12 @@ export function Header() {
                           </Link>
                         )}
 
-                        <Link href={`/props?sport=${sport}`}>
+                        {FEATURE_VISIBILITY.propBets && <Link href={`/props?sport=${sport}`}>
                           <DropdownMenuItem className="cursor-pointer" data-testid={`sport-menu-${sport.toLowerCase()}-props`}>
                             <TrendingUp className="w-4 h-4 mr-2 text-purple-400" />
                             <span className="text-sm font-bold text-slate-300">Prop Bets</span>
                           </DropdownMenuItem>
-                        </Link>
+                        </Link>}
                       </div>
                     );
                   })}
@@ -322,12 +322,12 @@ export function Header() {
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="elite-header-menu w-56 bg-[#141416] border-border">
-                <Link href="/props">
+                {FEATURE_VISIBILITY.propBets && <Link href="/props">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-props">
                     <TrendingUp className="w-4 h-4 mr-2 text-purple-400" />
                     <span className="text-sm font-bold text-slate-300">Prop Bets</span>
                   </DropdownMenuItem>
-                </Link>
+                </Link>}
                 <Link href="/showdown">
                   <DropdownMenuItem className="cursor-pointer" data-testid="nav-showdown">
                     <Swords className="w-4 h-4 mr-2 text-amber-400" />
@@ -681,7 +681,7 @@ export function Header() {
               <span className="ml-auto text-[9px] font-black text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded">NEW</span>
             </button>}
 
-            <button
+            {FEATURE_VISIBILITY.propBets && <button
               onClick={() => mobileNav("/props")}
               className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg text-left text-sm font-bold transition-colors ${
                 currentPath === "/props" ? "bg-volt-500/10 text-volt-400" : "text-white hover:bg-slate-800"
@@ -690,7 +690,7 @@ export function Header() {
             >
               <TrendingUp className="w-5 h-5 shrink-0" />
               <span>Prop Bets</span>
-            </button>
+            </button>}
 
             <button
               onClick={() => mobileNav("/showdown?sport=NFL")}
