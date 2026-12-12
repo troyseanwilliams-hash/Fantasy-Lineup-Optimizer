@@ -44,7 +44,6 @@ export const slates = pgTable("slates", {
   gameCount: integer("game_count").notNull().default(0),
   contestCount: integer("contest_count").notNull().default(0),
   salaryCap: integer("salary_cap"),
-  rosterConstruction: jsonb("roster_construction"),
 });
 
 export const insertSlateSchema = createInsertSchema(slates).omit({ id: true });
@@ -294,6 +293,7 @@ export const favoriteStacks = pgTable("favorite_stacks", {
   name: text("name").notNull(),
   gameKey: text("game_key"),
   playerIds: integer("player_ids").array().notNull(),
+  lineupPercent: integer("lineup_percent"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

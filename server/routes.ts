@@ -349,6 +349,7 @@ function serializeFavoriteStack(stack: FavoriteStack) {
     name: stack.name,
     gameKey: stack.gameKey,
     playerIds: stack.playerIds || [],
+    lineupPercent: stack.lineupPercent ?? null,
   };
 }
 
@@ -456,6 +457,7 @@ export async function registerRoutes(
   registerAuthRoutes(app);
   await ensurePropValueColumns();
   await ensureSlateConstructionColumn();
+  await ensureFavoriteStackPercentColumn();
   registerRevenueRoutes(app, { buildAdjustedPool });
   // Seasonal availability is reversible; keep historical records and scoring intact.
   app.use("/api", async (req, res, next) => {
@@ -603,6 +605,7 @@ export async function registerRoutes(
     name: z.string().trim().min(1).max(80),
     gameKey: z.string().trim().nullable().optional(),
     playerIds: z.array(z.number().int().positive()).optional(),
+    lineupPercent: z.number().int().min(1).max(100).nullable().optional(),
   }).strict();
 
   app.get("/api/slates/:slateId/favorite-stacks", async (req, res) => {
@@ -683,6 +686,13 @@ export async function registerRoutes(
       playerIds = [...requestedIds].sort((a, b) => a - b);
     }
 
+    if (input.lineupPercent != null) {
+      const existingStacks = await storage.getFavoriteStacks(userId, slateId);
+      const existingTotal = existingStacks.reduce((sum, stack) => sum + (stack.lineupPercent ?? 0), 0);
+      if (existingTotal + input.lineupPercent > 100) {
+        return res.status(400).json({ message: "Lineup percentages for one slate cannot exceed 100% in total." });
+      }
+    }
     const created = await storage.createFavoriteStack({
       userId,
       slateId,
@@ -690,8 +700,35 @@ export async function registerRoutes(
       name: input.name,
       gameKey,
       playerIds,
+      lineupPercent: input.lineupPercent ?? null,
     });
     return res.status(201).json(serializeFavoriteStack(created));
+  });
+
+  app.patch("/api/slates/:slateId/favorite-stacks/:id", async (req, res) => {
+    const userId = getSessionUserId(req);
+    if (!userId) return res.status(401).json({ message: "Not authenticated" });
+    const slateId = Number(req.params.slateId);
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(slateId) || slateId <= 0 || !Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ message: "Invalid favorite stack ID" });
+    }
+    const lineupPercent = (req.body as { lineupPercent?: unknown } | undefined)?.lineupPercent;
+    if (!(lineupPercent === null || (typeof lineupPercent === "number" && Number.isInteger(lineupPercent) && lineupPercent >= 1 && lineupPercent <= 100))) {
+      return res.status(400).json({ message: "Invalid lineup percent" });
+    }
+    const stacks = await storage.getFavoriteStacks(userId, slateId);
+    const existing = stacks.find((stack) => stack.id === id);
+    if (!existing) return res.status(404).json({ message: "Favorite stack not found" });
+    const totalExcludingThis = stacks
+      .filter((stack) => stack.id !== id)
+      .reduce((sum, stack) => sum + (stack.lineupPercent ?? 0), 0);
+    if (totalExcludingThis + (lineupPercent ?? 0) > 100) {
+      return res.status(400).json({ message: "Lineup percentages for one slate cannot exceed 100% in total." });
+    }
+    const updated = await storage.updateFavoriteStackPercent(userId, slateId, id, lineupPercent);
+    if (!updated) return res.status(404).json({ message: "Favorite stack not found" });
+    return res.json(serializeFavoriteStack(updated));
   });
 
   app.delete("/api/slates/:slateId/favorite-stacks/:id", async (req, res) => {
@@ -5855,6 +5892,7 @@ export async function registerRoutes(
             gameKey,
             id: favorite.id,
             name: favorite.name,
+            lineupPercent: favorite.lineupPercent ?? undefined,
           });
         } else {
           const playerIds = Array.from(favorite.playerIds || []).sort((a, b) => a - b);
@@ -5867,6 +5905,7 @@ export async function registerRoutes(
             playerIds,
             id: favorite.id,
             name: favorite.name,
+            lineupPercent: favorite.lineupPercent ?? undefined,
           });
         }
       }
@@ -6887,6 +6926,20 @@ async function ensureSlateConstructionColumn(): Promise<void> {
     console.log("[Slates] roster_construction column ready");
   } catch (err) {
     console.error("[Slates] could not add roster_construction column:", err);
+  }
+}
+
+let favoriteStackPercentColumnReady = false;
+
+/** Adds lineup_percent to favorite_stacks if the table predates it (no drizzle push needed). */
+async function ensureFavoriteStackPercentColumn(): Promise<void> {
+  if (favoriteStackPercentColumnReady) return;
+  try {
+    await db.execute(sql`ALTER TABLE favorite_stacks ADD COLUMN IF NOT EXISTS lineup_percent integer`);
+    favoriteStackPercentColumnReady = true;
+    console.log("[FavoriteStacks] lineup_percent column ready");
+  } catch (err) {
+    console.error("[FavoriteStacks] could not add lineup_percent column:", err);
   }
 }
 
