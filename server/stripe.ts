@@ -3,7 +3,7 @@ import { storage } from "./storage";
 import { recordFunnelEvent } from "./funnel";
 import { db } from "./db";
 import { and, eq, gte, sql } from "drizzle-orm";
-import { referralRedemptions } from "@shared/schema";
+import { referralRedemptions, subscriptions } from "@shared/schema";
 import { receiptEmail, sendEmail } from "./email";
 import {
   PASSES,
@@ -146,6 +146,13 @@ export async function createSubscriptionWithIntent(
 ): Promise<{ subscriptionId: string; clientSecret: string; isTrial: boolean }> {
   if (!stripe) throw new Error("Stripe not configured");
 
+  const existingSubForCheck = await storage.getSubscription(userId);
+  if (existingSubForCheck?.stripeSubscriptionId && (existingSubForCheck.status === "active" || existingSubForCheck.status === "trialing" || existingSubForCheck.status === "past_due")) {
+    const error = new Error("You already have an active subscription. Please manage it in the billing portal.") as Error & { status: number };
+    error.status = 409;
+    throw error;
+  }
+
   const priceId = await getOrCreatePrice(tier, billing, sportScope);
 
   const sub = await storage.getSubscription(userId);
@@ -216,6 +223,13 @@ export async function createCheckoutSession(
   sportScope?: string | null
 ): Promise<string> {
   if (!stripe) throw new Error("Stripe not configured");
+
+  const existingSubForCheck = await storage.getSubscription(userId);
+  if (existingSubForCheck?.stripeSubscriptionId && (existingSubForCheck.status === "active" || existingSubForCheck.status === "trialing" || existingSubForCheck.status === "past_due")) {
+    const error = new Error("You already have an active subscription. Please manage it in the billing portal.") as Error & { status: number };
+    error.status = 409;
+    throw error;
+  }
 
   const priceId = await getOrCreatePrice(tier, billing, sportScope);
 
@@ -332,29 +346,37 @@ export async function createPassCheckoutSession(
 
 /** Grants (or extends) Sharpshooter access for a fixed number of days with no Stripe subscription. */
 export async function grantPassDays(userId: string, days: number, opts: { sessionId?: string; customerId?: string | null } = {}): Promise<boolean> {
-  const existing = await storage.getSubscription(userId);
-  if (opts.sessionId && existing?.lastPassSessionId === opts.sessionId) return false; // retried webhook
-  const liveStripeSub = !!existing?.stripeSubscriptionId && (existing.status === "active" || existing.status === "trialing" || existing.status === "past_due");
-  if (liveStripeSub || existing?.tier === "pro") return false;
+  return await db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(subscriptions).where(eq(subscriptions.userId, userId)).for("update");
+    if (opts.sessionId && existing?.lastPassSessionId === opts.sessionId) return false; // retried webhook
+    const liveStripeSub = !!existing?.stripeSubscriptionId && (existing.status === "active" || existing.status === "trialing" || existing.status === "past_due");
+    if (liveStripeSub || existing?.tier === "pro") return false;
 
-  const base = existing?.passExpiresAt && existing.passExpiresAt.getTime() > Date.now()
-    ? existing.passExpiresAt.getTime()
-    : Date.now();
-  const passExpiresAt = new Date(base + days * 24 * 60 * 60 * 1000);
+    const base = existing?.passExpiresAt && existing.passExpiresAt.getTime() > Date.now()
+      ? existing.passExpiresAt.getTime()
+      : Date.now();
+    const passExpiresAt = new Date(base + days * 24 * 60 * 60 * 1000);
 
-  await storage.upsertSubscription({
-    userId,
-    stripeCustomerId: opts.customerId ?? existing?.stripeCustomerId ?? null,
-    stripeSubscriptionId: existing?.stripeSubscriptionId ?? null,
-    tier: "star",
-    status: "active",
-    currentPeriodEnd: passExpiresAt,
-    graceEndsAt: null,
-    passExpiresAt,
-    sportScope: null,
-    ...(opts.sessionId ? { lastPassSessionId: opts.sessionId } : {}),
+    const values = {
+      userId,
+      stripeCustomerId: opts.customerId ?? existing?.stripeCustomerId ?? null,
+      stripeSubscriptionId: existing?.stripeSubscriptionId ?? null,
+      tier: "star",
+      status: "active",
+      currentPeriodEnd: passExpiresAt,
+      graceEndsAt: null,
+      passExpiresAt,
+      sportScope: null,
+      ...(opts.sessionId ? { lastPassSessionId: opts.sessionId } : {}),
+    };
+
+    if (existing) {
+      await tx.update(subscriptions).set({ ...values, updatedAt: new Date() }).where(eq(subscriptions.userId, userId));
+    } else {
+      await tx.insert(subscriptions).values(values);
+    }
+    return true;
   });
-  return true;
 }
 
 /**
@@ -418,14 +440,6 @@ export async function createPortalSession(userId: string, email: string, returnU
     return session.url;
   } catch (err: any) {
     if (err?.code === "resource_missing") {
-      console.warn(`[stripe] Stale customer ID ${sub.stripeCustomerId} not in current account — clearing from DB`);
-      await storage.upsertSubscription({
-        userId,
-        stripeCustomerId: null as any,
-        stripeSubscriptionId: null as any,
-        tier: "free",
-        status: "active",
-      });
       throw new Error("Your billing record was linked to an old account. Please subscribe again to set up billing.");
     }
     throw err;
@@ -491,6 +505,10 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
 
       // One-time Slate/Week pass
       if (session.metadata?.type === "pass" && userId && isPassId(session.metadata?.passId)) {
+        if (session.payment_status !== "paid" && session.amount_total !== 0) {
+          console.log(`[stripe] Pass checkout not paid for user ${userId}: payment_status=${session.payment_status}, amount_total=${session.amount_total} — skipping grant`);
+          break;
+        }
         const granted = await grantPassDays(userId, PASSES[session.metadata!.passId as PassId].days, {
           sessionId: session.id,
           customerId: typeof session.customer === "string" ? session.customer : null,
@@ -536,20 +554,26 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
       const tier = session.metadata?.tier;
       if (!userId || !tier) break;
 
-      const subscriptionId = session.subscription as string;
+      const subscriptionId = typeof session.subscription === "string" ? session.subscription : session.subscription?.id;
+      if (!subscriptionId) break;
       const stripeSubscription = await stripe!.subscriptions.retrieve(subscriptionId);
 
+      const isGrantingStatus = stripeSubscription.status === "active" || stripeSubscription.status === "trialing";
       await storage.upsertSubscription({
         userId,
         stripeCustomerId: session.customer as string,
         stripeSubscriptionId: subscriptionId,
-        tier,
-        status: "active",
+        tier: isGrantingStatus ? tier : "free",
+        status: stripeSubscription.status,
         currentPeriodEnd: new Date(stripeSubscription.current_period_end * 1000),
         graceEndsAt: null,
         passExpiresAt: null,
-        sportScope: isSportPlanSport(session.metadata?.sportScope) ? session.metadata!.sportScope : null,
+        sportScope: isGrantingStatus && isSportPlanSport(session.metadata?.sportScope) ? session.metadata!.sportScope : null,
       });
+      if (!isGrantingStatus) {
+        console.log(`[stripe] Checkout completed: user ${userId} subscription not granting (status=${stripeSubscription.status}), tier remains free`);
+        break;
+      }
       console.log(`[stripe] Checkout completed: user ${userId} upgraded to ${tier}`);
       await sendPurchaseEmail({
         userId,
@@ -588,6 +612,12 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
       const subscription = event.data.object as Stripe.Subscription;
       const userId = await resolveUserId(subscription);
       if (!userId) break;
+
+      const storedSubscription = await storage.getSubscription(userId);
+      if (storedSubscription?.stripeSubscriptionId && storedSubscription.stripeSubscriptionId !== subscription.id) {
+        console.log(`[stripe] Subscription updated for stale subscription ${subscription.id} (stored ${storedSubscription.stripeSubscriptionId}) for user ${userId} — ignoring`);
+        break;
+      }
 
       const tier = await resolveTierFromSubscription(subscription);
       const periodEnd = new Date(subscription.current_period_end * 1000);
@@ -630,6 +660,37 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
           currentPeriodEnd: periodEnd,
         });
         console.log(`[stripe] Subscription ${subscription.status}: user ${userId}, keeping tier=${tier} until period end`);
+      } else if (subscription.status === "incomplete") {
+        await storage.upsertSubscription({
+          userId,
+          stripeSubscriptionId: subscription.id,
+          stripeCustomerId: subscription.customer as string,
+          tier: "free",
+          status: "incomplete",
+          currentPeriodEnd: periodEnd,
+        });
+        console.log(`[stripe] Subscription incomplete: user ${userId} reverted to free`);
+      } else if (subscription.status === "incomplete_expired") {
+        await storage.upsertSubscription({
+          userId,
+          tier: "free",
+          status: "incomplete_expired",
+          stripeSubscriptionId: null,
+          currentPeriodEnd: null,
+          graceEndsAt: null,
+          sportScope: null,
+        });
+        console.log(`[stripe] Subscription incomplete_expired: user ${userId} reverted to free`);
+      } else if (subscription.status === "paused") {
+        await storage.upsertSubscription({
+          userId,
+          stripeSubscriptionId: subscription.id,
+          stripeCustomerId: subscription.customer as string,
+          tier: "free",
+          status: "paused",
+          currentPeriodEnd: periodEnd,
+        });
+        console.log(`[stripe] Subscription paused: user ${userId} reverted to free`);
       } else if (subscription.status === "canceled") {
         if (periodEnd > new Date()) {
           await storage.upsertSubscription({
@@ -661,6 +722,12 @@ export async function handleWebhookEvent(event: Stripe.Event): Promise<void> {
       const subscription = event.data.object as Stripe.Subscription;
       const userId = await resolveUserId(subscription);
       if (!userId) break;
+
+      const storedSubscription = await storage.getSubscription(userId);
+      if (storedSubscription?.stripeSubscriptionId && storedSubscription.stripeSubscriptionId !== subscription.id) {
+        console.log(`[stripe] Subscription deleted for stale subscription ${subscription.id} (stored ${storedSubscription.stripeSubscriptionId}) for user ${userId} — ignoring`);
+        break;
+      }
 
       await storage.upsertSubscription({
         userId,
