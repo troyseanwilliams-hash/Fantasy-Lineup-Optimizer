@@ -127,7 +127,7 @@ const SIGNAL_META: Record<string, { label: string; colorClass: string; icon: str
   out:               { label: "OUT",            colorClass: "text-red-400 bg-red-500/20 border-red-500/40",         icon: "❌" },
 };
 
-const SHOWDOWN_SPORTS = ACTIVE_SPORTS.filter(s => s !== "GOLF" && SHOWDOWN_CONFIGS[s]);
+const SHOWDOWN_SPORTS = ACTIVE_SPORTS.filter(s => s === "NFL" && SHOWDOWN_CONFIGS[s]);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Component
