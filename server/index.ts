@@ -23,7 +23,6 @@ import { ingestRouter, startIngestScheduler } from "./routes/ingest";
 import { teamHypeRouter } from "./team-hype";
 import { projectionDataRouter } from "./projection-signals";
 import { runScheduledPropRefresh } from "./odds-props-feed";
-import { FEATURE_VISIBILITY } from "@shared/platform-config";
 import { stripe, handleWebhookEvent } from "./stripe";
 
 const SLATE_GRACE_HOURS = 3;
@@ -431,11 +430,9 @@ app.use((req, res, next) => {
 
       // Prop Bets refresh runs on its own, so slow startup work (DK seeding,
       // ESPN roster lookups) can't keep today's props from being posted.
-      if (FEATURE_VISIBILITY.propBets) {
-        setTimeout(() => {
-          generateDailyProps(getEasternToday()).catch(err => console.error("[Props] startup refresh failed:", err));
-        }, 20_000);
-      }
+      setTimeout(() => {
+        generateDailyProps(getEasternToday()).catch(err => console.error("[Props] startup refresh failed:", err));
+      }, 20_000);
 
       (async () => {
         try {
@@ -546,7 +543,11 @@ app.use((req, res, next) => {
             console.error("Startup winning lineup fixes failed:", err);
           }
 
-          await seedDatabase();
+          try {
+            await seedDatabase();
+          } catch (err) {
+            console.error('[Startup] seedDatabase failed:' + err);
+          }
           log("Startup seed check completed", "cron");
 
           try {
@@ -554,6 +555,16 @@ app.use((req, res, next) => {
             if (deactivated > 0) log(`Startup: deactivated ${deactivated} stale slate(s)`, "cron");
           } catch (err) {
             console.error("Startup slate deactivation failed:", err);
+          }
+
+          try {
+            const allSlates = await storage.getSlates();
+            const activeDK = allSlates.filter((s: any) => s.platform === 'draftkings' && s.isActive !== false);
+            const perSport = activeDK.reduce((acc: Record<string, number>, s: any) => { acc[s.sport] = (acc[s.sport] || 0) + 1; return acc; }, {});
+            const perSportStr = Object.entries(perSport).map(([s, c]) => `${s}: ${c}`).join(', ') || 'none';
+            console.log('[Startup] Active DK slates: ' + activeDK.length + ' (' + perSportStr + ')');
+          } catch (err) {
+            console.error('[Startup] DK slate inventory failed:' + err);
           }
 
           try {
@@ -623,7 +634,7 @@ app.use((req, res, next) => {
         try {
           log("Starting scheduled seed data refresh", "cron");
           // Props first and not awaited: seeding below can run long.
-          if (FEATURE_VISIBILITY.propBets) generateDailyProps(getEasternToday()).catch(err => console.error("[Props] hourly refresh failed:", err));
+          generateDailyProps(getEasternToday()).catch(err => console.error("[Props] hourly refresh failed:", err));
           const expiredCount = await storage.deleteExpiredLineups();
           if (expiredCount > 0) log(`Moved ${expiredCount} expired lineup(s) to review`, "cron");
           await seedDatabase(true);
@@ -725,7 +736,7 @@ app.use((req, res, next) => {
       // Player-prop feed for projections (NBA/NHL/NFL): hourly per sport plus a
       // forced pull ~45 min before the earliest main-slate lock. No-op without SHARPAPI_KEY or ODDS_API_KEY.
       cron.schedule("7,22,37,52 * * * *", async () => {
-        if (!FEATURE_VISIBILITY.propBets || (!process.env.ODDS_API_KEY && !process.env.SHARPAPI_KEY)) return;
+        if (!process.env.ODDS_API_KEY && !process.env.SHARPAPI_KEY) return;
         try {
           await runScheduledPropRefresh(await storage.getSlates());
         } catch (err) {

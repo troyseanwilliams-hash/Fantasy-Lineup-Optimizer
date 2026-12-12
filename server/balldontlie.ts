@@ -571,7 +571,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
   try {
     lobby = await fetchDKLobby(sport);
   } catch (err) {
-    console.error(`[DK] Error fetching ${sport} lobby:`, err);
+    console.error(`[DK-FAIL] Error fetching ${sport} lobby:`, err);
     return null;
   }
   const validTypes = CLASSIC_GAME_TYPES[sport] || [70];
@@ -580,15 +580,21 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
     ? selectFeaturedClassicDraftGroup(classicGroups)
     : await findMainSlate(sport);
   if (!mainSlate) {
-    console.log(`[DK] No ${sport} slate found`);
+    console.log(`[DK-NONE] No ${sport} slate found`);
     return null;
   }
 
-  console.log(`[DK] Found ${sport} slate: DraftGroup ${mainSlate.DraftGroupId}, ${mainSlate.GameCount} games, starts ${mainSlate.StartDateEst}`);
+  console.log(`[DK] Found ${sport} slate: DraftGroup ${mainSlate.DraftGroupId}, ${mainSlate.GameCount} games, starts ${mainSlate.StartDateEst}, ${classicGroups.length} classic slate(s)`);
 
-  const draftables = await fetchDraftables(mainSlate.DraftGroupId);
+  let draftables;
+  try {
+    draftables = await fetchDraftables(mainSlate.DraftGroupId);
+  } catch (err) {
+    console.error('[DK-FAIL] ' + sport + ' draftables fetch: ' + (err instanceof Error ? err.message : err));
+    return null;
+  }
   if (!draftables || draftables.length === 0) {
-    console.log(`[DK] No draftables found for ${sport} slate`);
+    console.log(`[DK-EMPTY] No draftables found for ${sport} slate`);
     return null;
   }
 
@@ -603,11 +609,15 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
   // made-up salaries produces lineups that can't be entered, so skip the slate
   // until real salaries exist (the hourly seed will pick it up then).
   if (sport === "GOLF" && uniquePlayers.length > 0 && uniquePlayers.every(p => !p.salary || p.salary <= 0)) {
-    console.log(`[DK] GOLF: ${uniquePlayers.length} players but DK salaries not yet published; skipping slate until they are`);
+    console.log(`[DK-NONE] GOLF: ${uniquePlayers.length} players but DK salaries not yet published; skipping slate until they are`);
     return null;
   }
 
   const validPlayers = uniquePlayers.filter(p => p.salary && p.salary > 0 && p.position);
+  if (validPlayers.length === 0) {
+    console.error('[DK-EMPTY] ' + sport + ': 0 valid players of ' + uniquePlayers.length + ' unique (salary/position missing)');
+    return null;
+  }
   const sortedPlayers = validPlayers.sort((a, b) => b.salary - a.salary);
   const maxPlayers = sport === "MLB" ? 250 : sport === "NFL" ? 150 : sport === "SOCCER" ? 200 : 250;
   // NFL salary sorting places required DST and value players below the old cap.
