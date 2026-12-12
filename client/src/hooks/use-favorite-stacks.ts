@@ -14,7 +14,10 @@ export function useFavoriteStacks(slateId: number | undefined) {
     queryKey: [`/api/slates/${slateId}/favorite-stacks`],
     queryFn: async () => {
       const response = await fetch(`/api/slates/${slateId}/favorite-stacks`, { credentials: "include" });
-      if (!response.ok) throw new Error("Unable to load saved stacks.");
+      if (!response.ok) {
+        const errorPayload = await response.json().catch(() => null) as { message?: unknown } | null;
+        throw new Error(typeof errorPayload?.message === "string" && errorPayload.message ? errorPayload.message : "Unable to load saved stacks.");
+      }
       const payload: unknown = await response.json();
       return Array.isArray(payload) ? payload : [];
     },
@@ -34,7 +37,10 @@ export function useCreateFavoriteStack(slateId: number | undefined) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(stack),
       });
-      if (!response.ok) throw new Error("Unable to save stack.");
+      if (!response.ok) {
+        const errorPayload = await response.json().catch(() => null) as { message?: unknown } | null;
+        throw new Error(typeof errorPayload?.message === "string" && errorPayload.message ? errorPayload.message : "Unable to save stack.");
+      }
       return response.json() as Promise<FavoriteStack>;
     },
     onSuccess: (created) => {
@@ -53,7 +59,10 @@ export function useDeleteFavoriteStack(slateId: number | undefined) {
         method: "DELETE",
         credentials: "include",
       });
-      if (!response.ok) throw new Error("Unable to remove stack.");
+      if (!response.ok) {
+        const errorPayload = await response.json().catch(() => null) as { message?: unknown } | null;
+        throw new Error(typeof errorPayload?.message === "string" && errorPayload.message ? errorPayload.message : "Unable to remove stack.");
+      }
     },
     onSuccess: (_, removedId) => {
       queryClient.setQueryData<FavoriteStack[]>(queryKey, (current = []) => current.filter((item) => item.id !== removedId));

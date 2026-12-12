@@ -680,6 +680,20 @@ export async function registerRoutes(
       // favorites too; the exact player IDs remain the source of truth.
       gameKey = selectedGameKey;
       playerIds = [...requestedIds].sort((a, b) => a - b);
+      const qbCount = selectedPlayers.filter(player => String(player!.position ?? "").split("/").some(segment => segment.trim().toUpperCase() === "QB")).length;
+      if (qbCount > 1) {
+        return res.status(400).json({ message: "A stack can include only one QB." });
+      }
+      const defenseCount = selectedPlayers.filter(player => String(player!.position ?? "").split("/").some(segment => ["DST", "DEF", "D"].includes(segment.trim().toUpperCase()))).length;
+      if (defenseCount > 1) {
+        return res.status(400).json({ message: "A stack can include only one defense." });
+      }
+    }
+
+    const existingFavorites = await storage.getFavoriteStacks(userId, slateId);
+    const isDuplicate = existingFavorites.some(favorite => favorite.kind === input.kind && (input.kind === "game" ? normalizeStackGameKey(favorite.gameKey) === gameKey : [...(favorite.playerIds || [])].sort((a, b) => a - b).join(",") === [...playerIds].sort((a, b) => a - b).join(",")));
+    if (isDuplicate) {
+      return res.status(400).json({ message: "That stack is already saved." });
     }
 
     const created = await storage.createFavoriteStack({
@@ -5644,6 +5658,14 @@ export async function registerRoutes(
                 favoriteGames.has("") ||
                 (favorite.gameKey != null && normalizeStackGameKey(favorite.gameKey) !== favoriteGameKey)) {
               return res.status(400).json({ message: `Favorite stack "${favorite.name}" no longer contains a valid one-game player group. Re-save the stack from the current player pool.` });
+            }
+            const favoriteQbCount = favoritePlayers.filter(player => String(player.position ?? "").split("/").some(segment => segment.trim().toUpperCase() === "QB")).length;
+            if (favoriteQbCount > 1) {
+              return res.status(400).json({ message: `Favorite stack "${favorite.name}" can include only one QB.` });
+            }
+            const favoriteDefenseCount = favoritePlayers.filter(player => String(player.position ?? "").split("/").some(segment => ["DST", "DEF", "D"].includes(segment.trim().toUpperCase()))).length;
+            if (favoriteDefenseCount > 1) {
+              return res.status(400).json({ message: `Favorite stack "${favorite.name}" can include only one defense.` });
             }
           }
         }
