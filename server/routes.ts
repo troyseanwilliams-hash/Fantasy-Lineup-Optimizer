@@ -686,13 +686,6 @@ export async function registerRoutes(
       playerIds = [...requestedIds].sort((a, b) => a - b);
     }
 
-    if (input.lineupPercent != null) {
-      const existingStacks = await storage.getFavoriteStacks(userId, slateId);
-      const existingTotal = existingStacks.reduce((sum, stack) => sum + (stack.lineupPercent ?? 0), 0);
-      if (existingTotal + input.lineupPercent > 100) {
-        return res.status(400).json({ message: "Lineup percentages for one slate cannot exceed 100% in total." });
-      }
-    }
     const created = await storage.createFavoriteStack({
       userId,
       slateId,
@@ -705,31 +698,6 @@ export async function registerRoutes(
     return res.status(201).json(serializeFavoriteStack(created));
   });
 
-  app.patch("/api/slates/:slateId/favorite-stacks/:id", async (req, res) => {
-    const userId = getSessionUserId(req);
-    if (!userId) return res.status(401).json({ message: "Not authenticated" });
-    const slateId = Number(req.params.slateId);
-    const id = Number(req.params.id);
-    if (!Number.isSafeInteger(slateId) || slateId <= 0 || !Number.isSafeInteger(id) || id <= 0) {
-      return res.status(400).json({ message: "Invalid favorite stack ID" });
-    }
-    const lineupPercent = (req.body as { lineupPercent?: unknown } | undefined)?.lineupPercent;
-    if (!(lineupPercent === null || (typeof lineupPercent === "number" && Number.isInteger(lineupPercent) && lineupPercent >= 1 && lineupPercent <= 100))) {
-      return res.status(400).json({ message: "Invalid lineup percent" });
-    }
-    const stacks = await storage.getFavoriteStacks(userId, slateId);
-    const existing = stacks.find((stack) => stack.id === id);
-    if (!existing) return res.status(404).json({ message: "Favorite stack not found" });
-    const totalExcludingThis = stacks
-      .filter((stack) => stack.id !== id)
-      .reduce((sum, stack) => sum + (stack.lineupPercent ?? 0), 0);
-    if (totalExcludingThis + (lineupPercent ?? 0) > 100) {
-      return res.status(400).json({ message: "Lineup percentages for one slate cannot exceed 100% in total." });
-    }
-    const updated = await storage.updateFavoriteStackPercent(userId, slateId, id, lineupPercent);
-    if (!updated) return res.status(404).json({ message: "Favorite stack not found" });
-    return res.json(serializeFavoriteStack(updated));
-  });
 
   app.delete("/api/slates/:slateId/favorite-stacks/:id", async (req, res) => {
     const userId = getSessionUserId(req);
@@ -758,8 +726,8 @@ export async function registerRoutes(
       return res.status(400).json({ message: "Invalid favorite stack ID" });
     }
     const count = req.body?.count === undefined || req.body?.count === null ? 5 : Number(req.body.count);
-    if (!Number.isInteger(count) || count < 1 || count > 20) {
-      return res.status(400).json({ message: "count must be an integer between 1 and 20" });
+    if (!Number.isInteger(count) || count < 1 || count > 500) {
+      return res.status(400).json({ message: "count must be an integer between 1 and 500" });
     }
     const slate = await storage.getSlate(slateId);
     if (!slate) return res.status(404).json({ message: "Slate not found" });
@@ -768,6 +736,10 @@ export async function registerRoutes(
     }
     const stack: any = (await storage.getFavoriteStacks(userId, slateId)).find((s: any) => s.id === id);
     if (!stack) return res.status(404).json({ message: "Favorite stack not found" });
+    const buildSub = await storage.getSubscription(userId);
+    const buildUser = await storage.getUser(userId);
+    const tierLimit = buildUser?.isAdmin ? 500 : buildSub?.tier === "pro" ? 300 : buildSub?.tier === "star" ? 20 : 1;
+    const buildCount = Math.min(count, tierLimit);
     const allPlayers = await storage.getPlayersBySlate(slateId);
     const pool: Player[] = allPlayers as Player[];
     const config = resolveSlateConfig(slate);
@@ -789,11 +761,11 @@ export async function registerRoutes(
       baseConstraints.stackAlternatives = [{ kind: "game", gameKey }];
       baseConstraints.stackGameKeys = [gameKey];
     }
-    const deadline = Date.now() + 20000;
-    const maxAttempts = count * 8;
+    const deadline = Date.now() + 60000;
+    const maxAttempts = buildCount * 6;
     const seen = new Set<string>();
     const lineups: { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[] = [];
-    for (let attempt = 0; attempt < maxAttempts && lineups.length < count && Date.now() < deadline; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts && lineups.length < buildCount && Date.now() < deadline; attempt++) {
       const poolForAttempt: Player[] = attempt === 0 ? pool : pool.map((p) => lockedIds.has(p.id) ? p : { ...p, projectedPoints: String(Math.max(0, Number(p.projectedPoints) * (1 + (Math.random() * 0.08 - 0.04)))) });
       const result: any = solveLineup(poolForAttempt, { ...baseConstraints, contestType: "gpp", deterministicObjective: attempt === 0 }, slate.sport, "draftkings", undefined, { deadline, timeoutMs: 2000 });
       if (!result || result.error || !Array.isArray(result.lineup) || result.lineup.length === 0) continue;
@@ -813,7 +785,7 @@ export async function registerRoutes(
     if (lineups.length === 0) {
       return res.status(400).json({ message: "Could not build a valid lineup around this stack for this slate." });
     }
-    return res.json({ requested: count, built: lineups.length, lineups });
+    return res.json({ requested: count, built: lineups.length, tierLimit, lineups });
   });
 
   // DraftKings publishes several independent groups for the same kickoff.
