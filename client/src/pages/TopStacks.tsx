@@ -127,14 +127,6 @@ export default function TopStacks() {
   const { data: favorites = [], isLoading: favoritesLoading, error: favoritesError } = useFavoriteStacks(slateId);
   const createFavorite = useCreateFavoriteStack(slateId);
   const deleteFavorite = useDeleteFavoriteStack(slateId);
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        throw new Error(data?.message || "Could not update lineup percent");
-      }
-      return response.json();
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: [`/api/slates/${slateId}/favorite-stacks`] }),
-  });
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [builderGameKey, setBuilderGameKey] = useState("");
   const [notice, setNotice] = useState("");
