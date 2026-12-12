@@ -3709,7 +3709,7 @@ export async function registerRoutes(
       res.json({ url });
     } catch (err: any) {
       console.error("[stripe] Checkout error:", err);
-      res.status(500).json({ message: err.message || "Failed to create checkout session" });
+      res.status(err.status || 500).json({ message: err.message || "Failed to create checkout session" });
     }
   });
 
@@ -3744,7 +3744,7 @@ export async function registerRoutes(
       res.json(result);
     } catch (err: any) {
       console.error("[stripe] Create intent error:", err);
-      res.status(500).json({ message: err.message || "Failed to create subscription" });
+      res.status(err.status || 500).json({ message: err.message || "Failed to create subscription" });
     }
   });
 
