@@ -771,7 +771,7 @@ export async function registerRoutes(
     const allPlayers = await storage.getPlayersBySlate(slateId);
     const pool: Player[] = allPlayers as Player[];
     const config = resolveSlateConfig(slate);
-    const baseConstraints: any = {};
+    const baseConstraints: any = { lockedPlayerIds: [], excludedPlayerIds: [] };
     const lockedIds = new Set<number>();
     const isPlayersKind = stack.kind === "players";
     if (isPlayersKind) {
@@ -7937,12 +7937,8 @@ export async function seedDatabase(forceRefresh = false) {
     }
 
     if (existingSlate && seed.rosterConstruction) {
-      try {
-        await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
-        console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
-      } catch (err) {
-        console.error('[Seed] could not store construction for slate ' + existingSlate.id + ':', err);
-      }
+      await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
+      console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
     }
 
     const now = new Date();
