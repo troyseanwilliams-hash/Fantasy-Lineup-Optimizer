@@ -44,6 +44,7 @@ export const slates = pgTable("slates", {
   gameCount: integer("game_count").notNull().default(0),
   contestCount: integer("contest_count").notNull().default(0),
   salaryCap: integer("salary_cap"),
+  rosterConstruction: jsonb("roster_construction"),
 });
 
 export const insertSlateSchema = createInsertSchema(slates).omit({ id: true });
