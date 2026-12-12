@@ -13,7 +13,7 @@ import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+import { getPlatformConfig, resolveSlateConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
 import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
 import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
@@ -1413,7 +1413,7 @@ export async function registerRoutes(
       const standardRequiredPositionMessage = minProjectionRequiredPositionMessage(
         salaryFilteredPool.filter(p => !mergedExclusions.includes(p.id)),
         constraints.minProjection,
-        getPlatformConfig(slate.sport, platform).positionConstraints,
+        resolveSlateConfig(slate, platform).positionConstraints,
       );
       if (standardRequiredPositionMessage) {
         return res.status(400).json({ message: standardRequiredPositionMessage });
@@ -1628,7 +1628,7 @@ export async function registerRoutes(
       if (!slate) {
         return res.status(400).json({ message: "Slate not found" });
       }
-      const config = getPlatformConfig(slate.sport, input.platform as Platform);
+      const config = resolveSlateConfig(slate, input.platform as Platform);
       if (rosterPlayers.length !== config.rosterSize) {
         return res.status(400).json({ message: `Roster must have exactly ${config.rosterSize} players` });
       }
@@ -1887,7 +1887,7 @@ export async function registerRoutes(
     const slate = await storage.getSlate(lineup.slateId);
     if (!slate) return res.status(400).json({ message: "Slate not found" });
 
-    const config = getPlatformConfig(slate.sport, lineup.platform as Platform);
+    const config = resolveSlateConfig(slate, lineup.platform as Platform);
     if (rosterPlayers.length !== config.rosterSize) {
       return res.status(400).json({ message: `Roster must have exactly ${config.rosterSize} players` });
     }
@@ -2762,7 +2762,7 @@ export async function registerRoutes(
           ? applyDvPToProjections(pool, projOverrides, opponentMap, dvpContext, slate.sport, vegasContext)
           : projOverrides;
 
-        const config = getPlatformConfig(slate.sport, platform);
+        const config = resolveSlateConfig(slate, platform);
         const lineupMap = new Map<string, { lineup: Player[]; frequency: number; simScores: number[] }>();
 
         const positionGroups = new Map<string, Player[]>();
