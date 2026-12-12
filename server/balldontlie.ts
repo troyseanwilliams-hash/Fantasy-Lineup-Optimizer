@@ -1,5 +1,5 @@
 import type { InsertPlayer } from "@shared/schema";
-import { PLATFORM_CONFIGS } from "@shared/platform-config";
+import { PLATFORM_CONFIGS, ACTIVE_SPORTS } from "@shared/platform-config";
 import { dkProjectionBaseline } from "./dk-projection-baseline";
 
 const DK_API_BASE = "https://api.draftkings.com";
@@ -702,7 +702,7 @@ export async function fetchLiveDKData(sport: string): Promise<LiveSlateData | nu
 export async function fetchAllSportsLiveData(): Promise<Map<string, LiveSlateData>> {
   const results = new Map<string, LiveSlateData>();
 
-  for (const sport of ["NBA", "NHL", "MLB", "NFL", "GOLF", "SOCCER"]) {
+  for (const sport of ACTIVE_SPORTS) {
     try {
       const data = await fetchLiveDKData(sport);
       if (data && data.dkPlayers.length >= 10) {
