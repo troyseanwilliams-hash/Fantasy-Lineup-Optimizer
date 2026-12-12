@@ -9,7 +9,7 @@ import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
 import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
 import { db } from "./db";
 import { users, subscriptions, slates, lineups as lineupsTable, signupEvents, supportTickets, draftTeams, type FavoriteStack } from "@shared/schema";
-import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
+import { eq, and, lt, sql, desc, gte, inArray, ilike, count } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
@@ -4021,6 +4021,118 @@ export async function registerRoutes(
   // ── Admin: signup funnel visibility ────────────────────────────────────────
   // Who tried to sign up and failed, who signed up but never subscribed, who
   // started checkout and bailed. Powers the "User Funnel" tab in Admin.
+  app.get("/api/admin/users", async (req, res) => {
+    if (!isLoggedIn(req)) return res.sendStatus(401);
+    const usersAdminId = getSessionUserId(req)!;
+    const usersAdmin = await storage.getUser(usersAdminId);
+    if (!usersAdmin?.isAdmin) return res.status(403).json({ message: "Admin access required" });
+
+    try {
+      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+      const tier = typeof req.query.tier === "string" ? req.query.tier.trim() : "";
+      const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+      const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit ?? "50"), 10) || 50));
+      const offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
+
+      const filters: any[] = [];
+      if (q) filters.push(ilike(users.email, `%${q}%`));
+      if (tier) filters.push(eq(subscriptions.tier, tier));
+      if (status) filters.push(eq(subscriptions.status, status));
+      const whereClause = filters.length > 0 ? and(...filters) : undefined;
+
+      const rows = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          firstName: users.firstName,
+          lastName: users.lastName,
+          isAdmin: users.isAdmin,
+          createdAt: users.createdAt,
+          tier: subscriptions.tier,
+          status: subscriptions.status,
+          currentPeriodEnd: subscriptions.currentPeriodEnd,
+          graceEndsAt: subscriptions.graceEndsAt,
+          sportScope: subscriptions.sportScope,
+          passExpiresAt: subscriptions.passExpiresAt,
+          stripeSubscriptionId: subscriptions.stripeSubscriptionId,
+        })
+        .from(users)
+        .leftJoin(subscriptions, eq(subscriptions.userId, users.id))
+        .where(whereClause)
+        .orderBy(desc(users.createdAt))
+        .limit(limit)
+        .offset(offset);
+
+      const totalRows = await db
+        .select({ value: count() })
+        .from(users)
+        .leftJoin(subscriptions, eq(subscriptions.userId, users.id))
+        .where(whereClause);
+      const total = totalRows[0]?.value ?? 0;
+
+      const totalUsersRows = await db.select({ value: count() }).from(users);
+      const totalUsers = totalUsersRows[0]?.value ?? 0;
+
+      const byTierRows = await db
+        .select({ tier: subscriptions.tier, value: count() })
+        .from(subscriptions)
+        .groupBy(subscriptions.tier);
+      const byTier: Record<string, number> = { free: 0, star: 0, pro: 0 };
+      for (const r of byTierRows) {
+        if (r.tier) byTier[r.tier] = r.value;
+      }
+
+      const byStatusRows = await db
+        .select({ status: subscriptions.status, value: count() })
+        .from(subscriptions)
+        .groupBy(subscriptions.status);
+      const byStatus: Record<string, number> = {};
+      for (const r of byStatusRows) {
+        if (r.status) byStatus[r.status] = r.value;
+      }
+
+      const activePaidRows = await db
+        .select({ value: count() })
+        .from(subscriptions)
+        .where(
+          and(
+            inArray(subscriptions.tier, ["star", "pro"]),
+            inArray(subscriptions.status, ["active", "trialing"]),
+          ),
+        );
+      const activePaid = activePaidRows[0]?.value ?? 0;
+
+      res.json({
+        users: rows.map((r) => ({
+          id: r.id,
+          email: r.email,
+          firstName: r.firstName,
+          lastName: r.lastName,
+          isAdmin: r.isAdmin,
+          createdAt: r.createdAt,
+          subscription: r.tier
+            ? {
+                tier: r.tier,
+                status: r.status,
+                currentPeriodEnd: r.currentPeriodEnd,
+                graceEndsAt: r.graceEndsAt,
+                sportScope: r.sportScope,
+                passExpiresAt: r.passExpiresAt,
+                stripeSubscriptionId: r.stripeSubscriptionId,
+              }
+            : null,
+        })),
+        total,
+        limit,
+        offset,
+        counts: { totalUsers, byTier, byStatus, activePaid },
+      });
+    } catch (err) {
+      console.error("[Admin] Users error:", err);
+      res.status(500).json({ message: "Failed to load users" });
+    }
+  });
+
   app.get("/api/admin/funnel", async (req, res) => {
     if (!isLoggedIn(req)) return res.sendStatus(401);
     const funnelUserId = getSessionUserId(req)!;

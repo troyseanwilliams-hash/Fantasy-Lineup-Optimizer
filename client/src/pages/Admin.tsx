@@ -13,6 +13,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { ACTIVE_SPORTS } from "@shared/platform-config";
 import { AdminFunnelPanel } from "@/components/AdminFunnelPanel";
 import { AdminSupportPanel } from "@/components/AdminSupportPanel";
+import { AdminUsersPanel } from "@/components/AdminUsersPanel";
 import { formatDraftGroupOptionLabel } from "@/lib/slate-identity";
 
 const EXAMPLE_JSON = `[
@@ -189,6 +190,8 @@ export default function Admin() {
       </div>
 
       <AdminSupportPanel />
+
+      <AdminUsersPanel />
 
       <AdminFunnelPanel />
 
