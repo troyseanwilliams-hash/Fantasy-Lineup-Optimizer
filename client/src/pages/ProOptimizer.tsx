@@ -694,6 +694,12 @@ export default function ProOptimizer() {
     return indexed;
   }, [generatedLineups, lineupSortBy]);
 
+  useEffect(() => {
+    if (sortedLineups.length >= 1 && saveTopCount > sortedLineups.length) {
+      setSaveTopCount(sortedLineups.length);
+    }
+  }, [sortedLineups.length, saveTopCount]);
+
   const handleProSwap = useCallback((lineupIdx: number, slot: string) => {
     if (swappingTarget?.lineupIdx === lineupIdx && swappingTarget?.slot === slot) {
       setSwappingTarget(null);
