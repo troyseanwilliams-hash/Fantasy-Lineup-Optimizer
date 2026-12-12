@@ -551,7 +551,7 @@ export async function registerRoutes(
       // Player Configuration asks for started slates too, so saved overrides stay reachable.
       const includeStarted = req.query.includeStarted === "true";
       const active = allSlates
-        .filter(s => s.isActive !== false && (s.sport !== "MLB" || ACTIVE_SPORTS.includes("MLB")))
+        .filter(s => s.isActive !== false && ACTIVE_SPORTS.includes(s.sport))
         .sort((a, b) => {
           if (a.sport === b.sport && a.platform === b.platform) {
             if (a.isMain && !b.isMain) return -1;
