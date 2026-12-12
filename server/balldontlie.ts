@@ -811,12 +811,14 @@ export async function fetchAvailableDKShowdowns(sport: string): Promise<Availabl
   try {
     const data = await fetchDKLobby(sport);
     const todayET = getEasternToday();
+    const horizonET = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
     return (data.DraftGroups || [])
       .filter(g => SHOWDOWN_GAME_TYPES.includes(g.GameTypeId))
       .filter(g => {
         const start = parseEasternTime(g.StartDateEst);
-        return start.toLocaleDateString("en-CA", { timeZone: "America/New_York" }) === todayET;
+        const startET = start.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+        return startET >= todayET && startET <= horizonET;
       })
       .sort((a, b) => {
         const timeDiff = parseEasternTime(a.StartDateEst).getTime() - parseEasternTime(b.StartDateEst).getTime();
