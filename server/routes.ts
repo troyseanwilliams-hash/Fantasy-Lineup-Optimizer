@@ -9,11 +9,11 @@ import { qualityFloor, projectionTotal, qualityReport } from "./lineup-quality";
 import { createSimExposureSearch, filterSimProjectionCandidates } from "./sim-exposure-search";
 import { db } from "./db";
 import { users, subscriptions, slates, lineups as lineupsTable, signupEvents, supportTickets, draftTeams, type FavoriteStack } from "@shared/schema";
-import { eq, and, lt, sql, desc, gte, inArray, ilike, count } from "drizzle-orm";
+import { eq, and, lt, sql, desc, gte, inArray } from "drizzle-orm";
 import { api } from "@shared/routes";
 import { z } from "zod";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
-import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, FEATURE_VISIBILITY, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
+import { getPlatformConfig, ACTIVE_SPORTS, ADMIN_ONLY_FEATURES, WORLD_CUP_ENABLED, PROPS_SUPPORTED_SPORTS, assignPlayersToSlots, type Platform } from "@shared/platform-config";
 import { parseGameInfo, sanitizeGameInfo } from "@shared/game-info";
 import { computeBoostScores, computeCorrelationBonus, applyCeilingMode, applyLeverageMode, applyActualAdjustedProjections, applyWinningLineupAdjustment, applyOutperformerMode } from "./boost-engine";
 import { getHistoricalProfile, applyHistoricalAdjustments } from "./historical-adjustments";
@@ -680,20 +680,6 @@ export async function registerRoutes(
       // favorites too; the exact player IDs remain the source of truth.
       gameKey = selectedGameKey;
       playerIds = [...requestedIds].sort((a, b) => a - b);
-      const qbCount = selectedPlayers.filter(player => String(player!.position ?? "").split("/").some(segment => segment.trim().toUpperCase() === "QB")).length;
-      if (qbCount > 1) {
-        return res.status(400).json({ message: "A stack can include only one QB." });
-      }
-      const defenseCount = selectedPlayers.filter(player => String(player!.position ?? "").split("/").some(segment => ["DST", "DEF", "D"].includes(segment.trim().toUpperCase()))).length;
-      if (defenseCount > 1) {
-        return res.status(400).json({ message: "A stack can include only one defense." });
-      }
-    }
-
-    const existingFavorites = await storage.getFavoriteStacks(userId, slateId);
-    const isDuplicate = existingFavorites.some(favorite => favorite.kind === input.kind && (input.kind === "game" ? normalizeStackGameKey(favorite.gameKey) === gameKey : [...(favorite.playerIds || [])].sort((a, b) => a - b).join(",") === [...playerIds].sort((a, b) => a - b).join(",")));
-    if (isDuplicate) {
-      return res.status(400).json({ message: "That stack is already saved." });
     }
 
     const created = await storage.createFavoriteStack({
@@ -1206,15 +1192,12 @@ export async function registerRoutes(
     if (draftables.length === 0) return players;
 
     const liveStatuses = new Map<number, string>();
-    const liveHealthyIds = new Set<number>();
     const liveStarters = new Set<number>();
     for (const d of draftables) {
       if (!d.draftableId) continue;
       const mapped = mapDKStatus(d.status || "", d.newsStatus || "");
       if (mapped.injuryStatus !== "Healthy") {
         liveStatuses.set(d.draftableId, mapped.injuryStatus);
-      } else {
-        liveHealthyIds.add(d.draftableId);
       }
       if (isPlayerConfirmedStarter(d)) {
         liveStarters.add(d.draftableId);
@@ -1228,7 +1211,7 @@ export async function registerRoutes(
       } catch {}
     }
 
-    if (liveStatuses.size === 0 && liveHealthyIds.size === 0 && liveStarters.size === 0 && espnStarters.size === 0) return players;
+    if (liveStatuses.size === 0 && liveStarters.size === 0 && espnStarters.size === 0) return players;
     return players.map(p => {
       // Practice-squad status is a derived ESPN roster exclusion.  DK's
       // healthy/empty status must never clear its marker (or restore it into
@@ -1251,9 +1234,11 @@ export async function registerRoutes(
       if (liveStatus) {
         updated.injuryStatus = liveStatus;
         updated.injuryDetail = liveStatus;
-      } else if ((isPlayerOut(p.injuryStatus) || p.injuryStatus === "Questionable" || p.injuryStatus === "Doubtful" || p.injuryStatus === "Probable" || p.injuryStatus === "GTD" || p.injuryStatus === "DTD") && liveHealthyIds.has(p.draftKingsPlayerId)) {
-        updated.injuryStatus = null;
-        updated.injuryDetail = null;
+      } else if (isPlayerOut(p.injuryStatus) || p.injuryStatus === "Questionable" || p.injuryStatus === "Doubtful" || p.injuryStatus === "Probable" || p.injuryStatus === "GTD" || p.injuryStatus === "DTD") {
+        if (!liveStatuses.has(p.draftKingsPlayerId)) {
+          updated.injuryStatus = null;
+          updated.injuryDetail = null;
+        }
       }
       return updated;
     });
@@ -3724,7 +3709,7 @@ export async function registerRoutes(
       res.json({ url });
     } catch (err: any) {
       console.error("[stripe] Checkout error:", err);
-      res.status(err.status || 500).json({ message: err.message || "Failed to create checkout session" });
+      res.status(500).json({ message: err.message || "Failed to create checkout session" });
     }
   });
 
@@ -3759,7 +3744,7 @@ export async function registerRoutes(
       res.json(result);
     } catch (err: any) {
       console.error("[stripe] Create intent error:", err);
-      res.status(err.status || 500).json({ message: err.message || "Failed to create subscription" });
+      res.status(500).json({ message: err.message || "Failed to create subscription" });
     }
   });
 
@@ -4036,118 +4021,6 @@ export async function registerRoutes(
   // ── Admin: signup funnel visibility ────────────────────────────────────────
   // Who tried to sign up and failed, who signed up but never subscribed, who
   // started checkout and bailed. Powers the "User Funnel" tab in Admin.
-  app.get("/api/admin/users", async (req, res) => {
-    if (!isLoggedIn(req)) return res.sendStatus(401);
-    const usersAdminId = getSessionUserId(req)!;
-    const usersAdmin = await storage.getUser(usersAdminId);
-    if (!usersAdmin?.isAdmin) return res.status(403).json({ message: "Admin access required" });
-
-    try {
-      const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
-      const tier = typeof req.query.tier === "string" ? req.query.tier.trim() : "";
-      const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
-      const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit ?? "50"), 10) || 50));
-      const offset = Math.max(0, parseInt(String(req.query.offset ?? "0"), 10) || 0);
-
-      const filters: any[] = [];
-      if (q) filters.push(ilike(users.email, `%${q}%`));
-      if (tier) filters.push(eq(subscriptions.tier, tier));
-      if (status) filters.push(eq(subscriptions.status, status));
-      const whereClause = filters.length > 0 ? and(...filters) : undefined;
-
-      const rows = await db
-        .select({
-          id: users.id,
-          email: users.email,
-          firstName: users.firstName,
-          lastName: users.lastName,
-          isAdmin: users.isAdmin,
-          createdAt: users.createdAt,
-          tier: subscriptions.tier,
-          status: subscriptions.status,
-          currentPeriodEnd: subscriptions.currentPeriodEnd,
-          graceEndsAt: subscriptions.graceEndsAt,
-          sportScope: subscriptions.sportScope,
-          passExpiresAt: subscriptions.passExpiresAt,
-          stripeSubscriptionId: subscriptions.stripeSubscriptionId,
-        })
-        .from(users)
-        .leftJoin(subscriptions, eq(subscriptions.userId, users.id))
-        .where(whereClause)
-        .orderBy(desc(users.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      const totalRows = await db
-        .select({ value: count() })
-        .from(users)
-        .leftJoin(subscriptions, eq(subscriptions.userId, users.id))
-        .where(whereClause);
-      const total = totalRows[0]?.value ?? 0;
-
-      const totalUsersRows = await db.select({ value: count() }).from(users);
-      const totalUsers = totalUsersRows[0]?.value ?? 0;
-
-      const byTierRows = await db
-        .select({ tier: subscriptions.tier, value: count() })
-        .from(subscriptions)
-        .groupBy(subscriptions.tier);
-      const byTier: Record<string, number> = { free: 0, star: 0, pro: 0 };
-      for (const r of byTierRows) {
-        if (r.tier) byTier[r.tier] = r.value;
-      }
-
-      const byStatusRows = await db
-        .select({ status: subscriptions.status, value: count() })
-        .from(subscriptions)
-        .groupBy(subscriptions.status);
-      const byStatus: Record<string, number> = {};
-      for (const r of byStatusRows) {
-        if (r.status) byStatus[r.status] = r.value;
-      }
-
-      const activePaidRows = await db
-        .select({ value: count() })
-        .from(subscriptions)
-        .where(
-          and(
-            inArray(subscriptions.tier, ["star", "pro"]),
-            inArray(subscriptions.status, ["active", "trialing"]),
-          ),
-        );
-      const activePaid = activePaidRows[0]?.value ?? 0;
-
-      res.json({
-        users: rows.map((r) => ({
-          id: r.id,
-          email: r.email,
-          firstName: r.firstName,
-          lastName: r.lastName,
-          isAdmin: r.isAdmin,
-          createdAt: r.createdAt,
-          subscription: r.tier
-            ? {
-                tier: r.tier,
-                status: r.status,
-                currentPeriodEnd: r.currentPeriodEnd,
-                graceEndsAt: r.graceEndsAt,
-                sportScope: r.sportScope,
-                passExpiresAt: r.passExpiresAt,
-                stripeSubscriptionId: r.stripeSubscriptionId,
-              }
-            : null,
-        })),
-        total,
-        limit,
-        offset,
-        counts: { totalUsers, byTier, byStatus, activePaid },
-      });
-    } catch (err) {
-      console.error("[Admin] Users error:", err);
-      res.status(500).json({ message: "Failed to load users" });
-    }
-  });
-
   app.get("/api/admin/funnel", async (req, res) => {
     if (!isLoggedIn(req)) return res.sendStatus(401);
     const funnelUserId = getSessionUserId(req)!;
@@ -5771,14 +5644,6 @@ export async function registerRoutes(
                 (favorite.gameKey != null && normalizeStackGameKey(favorite.gameKey) !== favoriteGameKey)) {
               return res.status(400).json({ message: `Favorite stack "${favorite.name}" no longer contains a valid one-game player group. Re-save the stack from the current player pool.` });
             }
-            const favoriteQbCount = favoritePlayers.filter(player => String(player.position ?? "").split("/").some(segment => segment.trim().toUpperCase() === "QB")).length;
-            if (favoriteQbCount > 1) {
-              return res.status(400).json({ message: `Favorite stack "${favorite.name}" can include only one QB.` });
-            }
-            const favoriteDefenseCount = favoritePlayers.filter(player => String(player.position ?? "").split("/").some(segment => ["DST", "DEF", "D"].includes(segment.trim().toUpperCase()))).length;
-            if (favoriteDefenseCount > 1) {
-              return res.status(400).json({ message: `Favorite stack "${favorite.name}" can include only one defense.` });
-            }
           }
         }
       }
@@ -6782,7 +6647,7 @@ export async function registerRoutes(
     const allProps = await storage.getPropsByDate(today, sport);
     // Nothing for today yet (new day, or the server slept through the hourly
     // run): start a refresh in the background; the page polls until it lands.
-    const refreshing = FEATURE_VISIBILITY.propBets && allProps.length === 0 ? ensureTodaysProps(today) : false;
+    const refreshing = allProps.length === 0 ? ensureTodaysProps(today) : false;
 
     const sorted = allProps.sort(comparePropValue);
 
@@ -7031,7 +6896,6 @@ function propsRefreshIntervalMs(): number {
 }
 
 export function generateDailyProps(date: string, opts: { force?: boolean } = {}): Promise<void> {
-  if (!FEATURE_VISIBILITY.propBets) return Promise.resolve();
   if (propsRefreshInFlight) return propsRefreshInFlight;
   propsRefreshInFlight = refreshDailyProps(date, opts)
     .catch(err => console.error("[Props] refresh failed:", err))
@@ -7383,29 +7247,6 @@ export function solveLineup(
       p.injuryDetail !== NFL_PRACTICE_SQUAD_DETAIL &&
       !isGolfMissedCutMarker(p.injuryDetail),
   );
-  const availablePoolIds = new Set(availablePool.map(p => p.id));
-  const missingLockedPlayerIds = constraints.lockedPlayerIds.filter(
-    id => !availablePoolIds.has(id),
-  );
-  if (missingLockedPlayerIds.length > 0) {
-    return {
-      error: `Locked player ${missingLockedPlayerIds.join(", ")} is excluded or not in the pool and cannot be used.`,
-      lineup: [],
-      totalSalary: 0,
-      totalProjectedPoints: 0,
-    };
-  }
-  const lockedOutPlayer = availablePool.find(
-    p => constraints.lockedPlayerIds.includes(p.id) && isPlayerOut(p.injuryStatus),
-  );
-  if (lockedOutPlayer) {
-    return {
-      error: `Locked player ${lockedOutPlayer.name} is OUT and cannot be used.`,
-      lineup: [],
-      totalSalary: 0,
-      totalProjectedPoints: 0,
-    };
-  }
   const requiredPositionMessage = minProjectionRequiredPositionMessage(
     availablePool,
     constraints.minProjection,
@@ -7820,27 +7661,6 @@ export function solveLineup(
   const totalSalary = selectedPlayers.reduce((sum, p) => sum + p.salary, 0);
   const totalPoints = selectedPlayers.reduce((sum, p) => sum + Number(p.projectedPoints), 0);
 
-  const effectiveMaxSalary = model.constraints.salary?.max;
-  const effectiveMinSalary = model.constraints.salary?.min;
-  if ((effectiveMaxSalary !== undefined && totalSalary > effectiveMaxSalary) || (effectiveMinSalary !== undefined && totalSalary < effectiveMinSalary)) {
-    return { error: `Salary validation failed: got ${totalSalary}, need ${effectiveMinSalary ?? 0} to ${effectiveMaxSalary ?? "unlimited"}`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
-  }
-  const selectedPlayerIdSet = new Set(selectedPlayers.map(p => p.id));
-  const missingLockedSelected = constraints.lockedPlayerIds.filter(id => !selectedPlayerIdSet.has(id));
-  if (missingLockedSelected.length > 0) {
-    return { error: `Locked player ${missingLockedSelected.join(", ")} is excluded or not in the pool and cannot be used.`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
-  }
-  for (const [key, constraint] of Object.entries(config.positionConstraints)) {
-    const positionConstraint: any = constraint as any;
-    const positionCount = selectedPlayers.reduce((sum, p) => sum + (Number(model.variables[`p${p.id}`]?.[key]) || 0), 0);
-    if ((positionConstraint.equal !== undefined && positionCount !== positionConstraint.equal) || (positionConstraint.min !== undefined && positionCount < positionConstraint.min) || (positionConstraint.max !== undefined && positionCount > positionConstraint.max)) {
-      return { error: `Position validation failed for ${key}: got ${positionCount}.`, lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
-    }
-  }
-  if (Object.values(slotAssignment).filter(Boolean).length < config.rosterSize) {
-    return { error: "Could not assign all players to valid roster positions. Try adjusting your player pool.", lineup: [], totalSalary: 0, totalProjectedPoints: 0 };
-  }
-
   return {
     lineup: selectedPlayers,
     totalSalary,
@@ -7883,6 +7703,7 @@ export async function seedDatabase(forceRefresh = false) {
         },
         dkPlayers: live.dkPlayers,
         draftGroupId: live.draftGroupId,
+        rosterConstruction: live.rosterConstruction ?? null,
       };
     }
     console.log(`[DK] ${sport}: No live DK data available, skipping`);
@@ -7978,6 +7799,11 @@ export async function seedDatabase(forceRefresh = false) {
       if (existingSlate?.id === mainTransition.demoteSlateId) existingSlate.isMain = false;
       console.log(`[DK] Demoted wrong ${seed.sport} main slate ${mainTransition.demoteSlateId}; creating DG ${seed.draftGroupId}`);
       existingSlate = undefined;
+    }
+
+    if (existingSlate && seed.rosterConstruction) {
+      await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
+      console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
     }
 
     const now = new Date();
