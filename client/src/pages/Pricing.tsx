@@ -515,10 +515,10 @@ export default function Pricing() {
               <Check className="w-4 h-4 text-amber-400 flex-shrink-0" />
               <span className="font-bold text-amber-300">Pro Optimizer with ceiling & leverage modes</span>
             </li>
-            <li className="flex items-center gap-3 text-sm text-slate-300">
+            {FEATURE_VISIBILITY.propBets && <li className="flex items-center gap-3 text-sm text-slate-300">
               <Check className="w-4 h-4 text-amber-400 flex-shrink-0" />
               <span className="font-bold text-amber-300">Prop Bets: real sportsbook lines</span>
-            </li>
+            </li>}
             <li className="flex items-center gap-3 text-sm text-slate-300">
               <Check className="w-4 h-4 text-amber-400 flex-shrink-0" />
               <span className="font-bold text-amber-300">Showdown Builder (up to 20)</span>

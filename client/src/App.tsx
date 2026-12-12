@@ -58,6 +58,12 @@ function GatedNFLDraft() {
   return <NFLDraft />;
 }
 
+/** Prop Bets stays reachable only while the feature is visible. */
+function GatedPropBets() {
+  if (!FEATURE_VISIBILITY.propBets) return <Redirect to="/" />;
+  return <PropBets />;
+}
+
 function Router() {
   const { user, isLoading } = useAuth();
   const [location] = useLocation();
@@ -116,7 +122,7 @@ function Router() {
            <Route path="/top-stacks" component={TopStacks} />
           <Route path="/mma-optimizer" component={MmaOptimizer} />
           <Route path="/lineups" component={SavedLineups} />
-          <Route path="/props" component={PropBets} />
+          <Route path="/props" component={GatedPropBets} />
           <Route path="/edge-finder" component={EdgeFinder} />
           <Route path="/news/:sport" component={News} />
           <Route path="/pricing" component={Pricing} />

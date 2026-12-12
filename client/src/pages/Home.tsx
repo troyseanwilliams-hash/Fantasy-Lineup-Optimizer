@@ -658,6 +658,7 @@ function MatchupsSection({ matchups, sport }: { matchups: MatchupData[]; sport: 
 function DailyPicksCompact() {
   const { data, isLoading } = useQuery<PropsResponse>({
     queryKey: ["/api/props"],
+    enabled: FEATURE_VISIBILITY.propBets,
   });
 
   const visibleProps = data?.props?.filter(p => !p.isLocked).slice(0, 4) || [];
@@ -669,6 +670,8 @@ function DailyPicksCompact() {
     const n = parseFloat(c);
     return Number.isFinite(n) ? Math.round(n) : 50;
   }
+
+  if (!FEATURE_VISIBILITY.propBets) return null;
 
   return (
     <div data-testid="daily-picks-section">
@@ -1092,11 +1095,11 @@ function QuickActions({ slateId, tier }: { slateId: number | null; tier: string 
           <Archive className="w-4 h-4" /> Vault
         </Button>
       </Link>
-      <Link href="/props">
+      {FEATURE_VISIBILITY.propBets && <Link href="/props">
         <Button variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200 font-bold gap-2" data-testid="quick-action-props">
           <TrendingUp className="w-4 h-4" /> Props
         </Button>
-      </Link>
+      </Link>}
     </div>
   );
 }
@@ -1422,11 +1425,11 @@ export default function Home() {
       { id: "ownership", icon: BarChart3, title: "Ownership heatmap", text: "See projected ownership by position across any slate. Spot the chalk and the contrarian pivots." },
       { id: "dk-vault", icon: Upload, title: "DK Vault", text: "Import your DraftKings contest entries, edit rosters, bulk regenerate and export back to a DK-ready CSV." },
       { id: "win-agent", icon: Brain, title: "Winning Lineup Agent", text: "Builds hindsight-optimal lineups from real box scores and tunes future projections from what it learns." },
-      { id: "props", icon: TrendingUp, title: "Prop Bets", text: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side." },
+      ...(FEATURE_VISIBILITY.propBets ? [{ id: "props", icon: TrendingUp, title: "Prop Bets", text: "Real DraftKings Sportsbook player-prop lines with the no-vig market probability for each side." }] : []),
     ];
     const platforms = [
       { id: "dk", icon: Zap, name: "DraftKings", text: "Real salaries, LP-based optimization and instant lineup building." },
-      { id: "props", icon: TrendingUp, name: "Prop Bets", text: "Real sportsbook lines from DraftKings Sportsbook, refreshed through the day." },
+      ...(FEATURE_VISIBILITY.propBets ? [{ id: "props", icon: TrendingUp, name: "Prop Bets", text: "Real sportsbook lines from DraftKings Sportsbook, refreshed through the day." }] : []),
     ];
     return (
       <div className="relative bg-[#0B0F14] text-slate-100" data-testid="landing-page">
