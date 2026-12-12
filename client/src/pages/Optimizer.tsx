@@ -833,9 +833,6 @@ export default function Optimizer() {
             <div className="flex items-center gap-1.5 sm:gap-2">
               <Zap className={`w-4 h-4 sm:w-5 sm:h-5 fill-current ${pColors.text}`} />
               <span className="text-sm sm:text-lg font-black text-white tracking-tight">{sport} OPTIMIZER</span>
-              <Badge className={`text-[10px] sm:text-[11px] font-black ${pColors.bg} ${pColors.text} ${pColors.border}`} data-testid="platform-badge">
-                {config.shortLabel}
-              </Badge>
             </div>
             <PlatformSelector
               sport={sport}

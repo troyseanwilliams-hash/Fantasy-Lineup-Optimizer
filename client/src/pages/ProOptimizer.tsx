@@ -1272,9 +1272,6 @@ export default function ProOptimizer() {
         <div className="flex flex-col gap-3">
           {/* Row 1: Slate info + selector */}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <Badge className={`text-[11px] font-black flex-shrink-0 ${pColors.bg} ${pColors.text} ${pColors.border}`} data-testid="badge-platform">
-              {config.shortLabel} {sport}
-            </Badge>
 
             <PlatformSelector
               sport={sport}
