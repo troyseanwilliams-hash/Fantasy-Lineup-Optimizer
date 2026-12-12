@@ -7937,8 +7937,12 @@ export async function seedDatabase(forceRefresh = false) {
     }
 
     if (existingSlate && seed.rosterConstruction) {
-      await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
-      console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
+      try {
+        await db.update(slates).set({ rosterConstruction: seed.rosterConstruction }).where(eq(slates.id, existingSlate.id));
+        console.log('[Seed] ' + seed.sport + ' slate ' + existingSlate.id + ' construction stored [' + seed.rosterConstruction.slots.join('/') + ']');
+      } catch (err) {
+        console.error('[Seed] could not store construction for slate ' + existingSlate.id + ':', err);
+      }
     }
 
     const now = new Date();
