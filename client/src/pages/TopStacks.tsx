@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowRight, Check, ChevronDown, CircleAlert, Loader2, Plus, Sparkles, Star, Trash2, Users } from "lucide-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useSlates, useSlatePlayers } from "@/hooks/use-slates";
 import { FavoriteStack, useCreateFavoriteStack, useDeleteFavoriteStack, useFavoriteStacks } from "@/hooks/use-favorite-stacks";
 import { getPlatformConfig, assignPlayersToSlots } from "@shared/platform-config";
@@ -42,6 +42,7 @@ export default function TopStacks() {
     return map;
   }, [rawPlayers]);
   const [buildCounts, setBuildCounts] = useState<Record<number, number>>({});
+  const [buildTierLimit, setBuildTierLimit] = useState<number | null>(null);
   const [builtLineupsByStack, setBuiltLineupsByStack] = useState<Record<number, { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[]>>({});
   const [activeBuiltStackId, setActiveBuiltStackId] = useState<number | null>(null);
   const buildLineups = useMutation({
@@ -62,6 +63,7 @@ export default function TopStacks() {
       const list = (data?.lineups ?? []) as { playerIds: number[]; totalSalary: number; totalProjectedPoints: number }[];
       setBuiltLineupsByStack((prev) => ({ ...prev, [variables.favoriteId]: list }));
       setActiveBuiltStackId(variables.favoriteId);
+      setBuildTierLimit(typeof (data as any)?.tierLimit === "number" ? (data as any).tierLimit : null);
     },
   });
   const saveBuiltLineup = useMutation({
@@ -125,14 +127,6 @@ export default function TopStacks() {
   const { data: favorites = [], isLoading: favoritesLoading, error: favoritesError } = useFavoriteStacks(slateId);
   const createFavorite = useCreateFavoriteStack(slateId);
   const deleteFavorite = useDeleteFavoriteStack(slateId);
-  const queryClient = useQueryClient();
-  const updateFavoritePercent = useMutation({
-    mutationFn: async ({ id, lineupPercent }: { id: number; lineupPercent: number | null }) => {
-      const response = await fetch(`/api/slates/${slateId}/favorite-stacks/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lineupPercent }),
-      });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.message || "Could not update lineup percent");
@@ -212,14 +206,13 @@ export default function TopStacks() {
             {builderProblem && <p className="mt-2 text-xs font-bold text-rose-300">{builderProblem}</p>}
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5"><div className="mb-4 flex items-center justify-between"><div><div className="text-[10px] font-black uppercase tracking-[.18em] text-emerald-400">Your slate plan</div><h2 className="mt-1 font-black text-white">Favorites</h2></div><span className="rounded-full bg-slate-800 px-2 py-1 text-xs font-black text-slate-400">{favorites.length}</span></div>
-            {favoritesLoading ? <div className="space-y-3"><div className="h-12 animate-pulse rounded bg-slate-800" /><div className="h-12 animate-pulse rounded bg-slate-800" /></div> : favoritesError ? <p className="text-sm text-rose-300">Saved stacks could not be loaded.</p> : favorites.length === 0 ? <p className="py-5 text-center text-sm leading-6 text-slate-500">Star a game or save an exact stack to send it to Sim.</p> : <div className="space-y-2">{favorites.map((favorite) => <div key={favorite.id} className="group flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><Users className="h-4 w-4 shrink-0 text-emerald-400" /><div className="min-w-0 flex-1"><div className="truncate text-xs font-black text-slate-200">{favorite.name}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{favorite.kind === "game" ? "Game" : `${favorite.playerIds.length}-player stack`}{favorite.lineupPercent != null ? ` · ${favorite.lineupPercent}% of lineups` : ""}</div></div><div className="flex shrink-0 items-center gap-1"><input type="number" min={1} max={100} placeholder="-%" defaultValue={favorite.lineupPercent ?? ""} className="w-12 rounded border border-slate-800 bg-slate-900 px-1 py-1 text-center text-[11px] font-bold text-slate-200 outline-none focus:border-emerald-500" aria-label={`Lineup percent for ${favorite.name}`} onBlur={(event) => { const value = event.currentTarget.value.trim(); const lineupPercent = value === "" ? null : Number(value); if (lineupPercent !== null && (!Number.isInteger(lineupPercent) || lineupPercent < 1 || lineupPercent > 100)) { event.currentTarget.value = favorite.lineupPercent ?? ""; return; } if (lineupPercent === (favorite.lineupPercent ?? null)) return; updateFavoritePercent.mutate({ id: favorite.id, lineupPercent }, { onError: (error) => setNotice(error.message) }); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span className="text-[10px] font-bold text-slate-500">%</span></div><button onClick={() => deleteFavorite.mutate(favorite.id, { onError: (error) => setNotice(error.message) })} className="p-1 text-slate-500 hover:text-rose-400" aria-label={`Remove ${favorite.name}`}><Trash2 className="h-4 w-4" /></button></div>)}</div>}
-            {favorites.length > 0 && selectedSlate && <Link href={`/optimizer-pro/${selectedSlate.id}?useFavoriteStacks=1`} className="mt-5 flex h-11 items-center justify-center gap-2 rounded-lg border border-emerald-500/50 text-sm font-black text-emerald-300 transition-colors hover:bg-emerald-500/10">Use favorites in Sim <ArrowRight className="h-4 w-4" /></Link>}
+            {favoritesLoading ? <div className="space-y-3"><div className="h-12 animate-pulse rounded bg-slate-800" /><div className="h-12 animate-pulse rounded bg-slate-800" /></div> : favoritesError ? <p className="text-sm text-rose-300">Saved stacks could not be loaded.</p> : favorites.length === 0 ? <p className="py-5 text-center text-sm leading-6 text-slate-500">Star a game or save an exact stack to build lineups from it.</p> : <div className="space-y-2">{favorites.map((favorite) => <div key={favorite.id} className="group flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><Users className="h-4 w-4 shrink-0 text-emerald-400" /><div className="min-w-0 flex-1"><div className="truncate text-xs font-black text-slate-200">{favorite.name}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{favorite.kind === "game" ? "Game" : `${favorite.playerIds.length}-player stack`}</div></div><button onClick={() => deleteFavorite.mutate(favorite.id, { onError: (error) => setNotice(error.message) })} className="p-1 text-slate-500 hover:text-rose-400" aria-label={`Remove ${favorite.name}`}><Trash2 className="h-4 w-4" /></button></div>)}</div>}
             {favorites.length > 0 && selectedSlate && (
               <div className="mt-5 space-y-3">
                 {favorites.map((favorite: any) => (
                   <div key={favorite.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-white/10 p-3">
                     <span className="text-sm font-bold">{favorite.name}</span>
-                    <input type="number" min={1} max={20} value={buildCounts[favorite.id] ?? 5} onChange={(e) => setBuildCounts((prev) => ({ ...prev, [favorite.id]: Number(e.target.value) }))} className="w-20 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-sm" aria-label="Lineup count" />
+                    <input type="number" min={1} max={500} value={buildCounts[favorite.id] ?? 5} onChange={(e) => setBuildCounts((prev) => ({ ...prev, [favorite.id]: Number(e.target.value) }))} className="w-20 rounded-lg border border-white/10 bg-black/30 px-2 py-1 text-sm" aria-label="Lineup count" />
                     <button type="button" disabled={buildLineups.isPending} onClick={() => buildLineups.mutate({ favoriteId: favorite.id, count: buildCounts[favorite.id] ?? 5 })} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">
                       {buildLineups.isPending ? "Building..." : "Build lineups"}
                     </button>
@@ -234,7 +227,7 @@ export default function TopStacks() {
               return (
                 <div className="mt-6 space-y-4">
                   <div className="flex flex-wrap items-center gap-3">
-                    <h3 className="text-base font-black">{activeStack?.name ?? "Stack"} - built lineups</h3>
+                    <h3 className="text-base font-black">{activeStack?.name ?? "Stack"} - built lineups</h3>{buildTierLimit != null && activeLineups.length >= buildTierLimit && <span className="text-[11px] font-bold text-slate-500">Tier limit: {buildTierLimit}</span>}
                     <button type="button" onClick={() => saveAllBuiltLineups(activeLineups.map((l) => l.playerIds))} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">Save all</button>
                     <button type="button" onClick={() => exportBuiltCSV(activeLineups)} className="rounded-lg border border-emerald-500/50 px-3 py-1 text-sm font-bold text-emerald-300">Export CSV</button>
                   </div>
