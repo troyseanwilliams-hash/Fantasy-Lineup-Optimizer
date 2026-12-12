@@ -16,6 +16,7 @@ export interface SimStackAlternative {
   /** Optional persistence metadata carried through to simulation results. */
   id?: number;
   name?: string;
+  lineupPercent?: number;
 }
 
 /**
@@ -107,6 +108,61 @@ export function rotateStackAlternative(
 ): { index: number; alternative: SimStackAlternative } | null {
   const usable = alternatives.map((_, index) => index).filter(index => !skip.has(index));
   if (alternatives.length < 2 || usable.length < 2) return null;
+  const hasLineupPercent = usable.some(index => alternatives[index].lineupPercent != null);
+  if (!hasLineupPercent) {
+    const index = usable[((attempt % usable.length) + usable.length) % usable.length];
+    return { index, alternative: alternatives[index] };
+  }
+  const percented = usable.filter(index => alternatives[index].lineupPercent != null);
+  const unpercented = usable.filter(index => alternatives[index].lineupPercent == null);
+  const percentSum = percented.reduce((sum, index) => sum + (alternatives[index].lineupPercent ?? 0), 0);
+  const weights = new Map<number, number>();
+  if (unpercented.length === 0) {
+    const scale = percentSum > 0 ? 100 / percentSum : 0;
+    for (const index of percented) weights.set(index, (alternatives[index].lineupPercent ?? 0) * scale);
+  } else if (percentSum >= 100) {
+    const scale = percentSum > 0 ? 100 / percentSum : 0;
+    for (const index of percented) weights.set(index, (alternatives[index].lineupPercent ?? 0) * scale);
+    for (const index of unpercented) weights.set(index, 0);
+  } else {
+    const remainder = 100 - percentSum;
+    for (const index of percented) weights.set(index, alternatives[index].lineupPercent ?? 0);
+    for (const index of unpercented) weights.set(index, remainder / unpercented.length);
+  }
+  if (percentSum > 0 || unpercented.length === 0) {
+    const counts = new Map<number, number>();
+    let total = 0;
+    for (const index of usable) {
+      const count = Math.max(0, Math.round(weights.get(index) ?? 0));
+      counts.set(index, count);
+      total += count;
+    }
+    const drift = 100 - total;
+    if (drift !== 0 && usable.length > 0) {
+      let largestIndex = usable[0];
+      let largestWeight = weights.get(largestIndex) ?? 0;
+      for (const index of usable) {
+        const weight = weights.get(index) ?? 0;
+        if (weight > largestWeight) {
+          largestWeight = weight;
+          largestIndex = index;
+        }
+      }
+      counts.set(largestIndex, Math.max(0, (counts.get(largestIndex) ?? 0) + drift));
+    }
+    const cycle: number[] = [];
+    for (const index of usable) {
+      const count = counts.get(index) ?? 0;
+      for (let slot = 0; slot < count; slot += 1) cycle.push(index);
+    }
+    if (cycle.length === 0) return null;
+    const start = ((attempt % 100) + 100) % 100;
+    for (let offset = 0; offset < cycle.length; offset += 1) {
+      const index = cycle[(start + offset) % cycle.length];
+      if (!skip.has(index)) return { index, alternative: alternatives[index] };
+    }
+    return null;
+  }
   const index = usable[((attempt % usable.length) + usable.length) % usable.length];
   return { index, alternative: alternatives[index] };
 }

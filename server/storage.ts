@@ -124,6 +124,7 @@ export interface IStorage extends IAuthStorage {
   getFavoriteStacks(userId: string, slateId: number): Promise<FavoriteStack[]>;
   createFavoriteStack(data: InsertFavoriteStack): Promise<FavoriteStack>;
   deleteFavoriteStack(userId: string, slateId: number, id: number): Promise<boolean>;
+  updateFavoriteStackPercent(userId: string, slateId: number, id: number, lineupPercent: number | null): Promise<FavoriteStack | undefined>;
 
   getAllLineups(userId: string): Promise<Lineup[]>;
   getLineupScores(userId: string): Promise<LineupScore[]>;
@@ -1056,6 +1057,18 @@ export class DatabaseStorage implements IStorage {
       ))
       .returning({ id: favoriteStacks.id });
     return deleted.length > 0;
+  }
+
+  async updateFavoriteStackPercent(userId: string, slateId: number, id: number, lineupPercent: number | null): Promise<FavoriteStack | undefined> {
+    const [updated] = await db.update(favoriteStacks)
+      .set({ lineupPercent })
+      .where(and(
+        eq(favoriteStacks.id, id),
+        eq(favoriteStacks.userId, userId),
+        eq(favoriteStacks.slateId, slateId),
+      ))
+      .returning();
+    return updated;
   }
 
   async getAllLineups(userId: string): Promise<Lineup[]> {

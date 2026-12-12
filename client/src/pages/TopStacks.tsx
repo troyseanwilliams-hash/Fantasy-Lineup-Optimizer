@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { ArrowRight, Check, ChevronDown, CircleAlert, Loader2, Plus, Sparkles, Star, Trash2, Users } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSlates, useSlatePlayers } from "@/hooks/use-slates";
 import { FavoriteStack, useCreateFavoriteStack, useDeleteFavoriteStack, useFavoriteStacks } from "@/hooks/use-favorite-stacks";
 
@@ -50,9 +51,25 @@ export default function TopStacks() {
   const { data: favorites = [], isLoading: favoritesLoading, error: favoritesError } = useFavoriteStacks(slateId);
   const createFavorite = useCreateFavoriteStack(slateId);
   const deleteFavorite = useDeleteFavoriteStack(slateId);
+  const queryClient = useQueryClient();
+  const updateFavoritePercent = useMutation({
+    mutationFn: async ({ id, lineupPercent }: { id: number; lineupPercent: number | null }) => {
+      const response = await fetch(`/api/slates/${slateId}/favorite-stacks/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lineupPercent }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.message || "Could not update lineup percent");
+      }
+      return response.json();
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: [`/api/slates/${slateId}/favorite-stacks`] }),
+  });
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [builderGameKey, setBuilderGameKey] = useState("");
-  const [notice, setNotice] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     setSelectedIds([]);
@@ -64,33 +81,11 @@ export default function TopStacks() {
     const sameTeamTargets = qb ? game.players.filter((player) => player.team === qb.team && ["WR", "TE"].includes(displayPosition(player.position))) : [];
     const opponentSkill = qb ? game.players.find((player) => player.team !== qb.team && ["WR", "TE", "RB"].includes(displayPosition(player.position))) : undefined;
     const picked = [qb, ...sameTeamTargets.slice(0, 2), opponentSkill].filter(Boolean) as Player[];
-    if (picked.length >= 2) return { game, players: picked.slice(0, 4) };
-    const fallback: Player[] = [];
-    let fallbackQbCount = 0;
-    let fallbackDefenseCount = 0;
-    for (const player of game.players) {
-      const segments = player.position.split("/").map((segment) => segment.trim().toUpperCase());
-      const isQb = segments.includes("QB");
-      const isDefense = segments.some((segment) => ["DST", "DEF", "D"].includes(segment));
-      if (isQb && fallbackQbCount >= 1) continue;
-      if (isDefense && fallbackDefenseCount >= 1) continue;
-      fallback.push(player);
-      if (isQb) fallbackQbCount += 1;
-      if (isDefense) fallbackDefenseCount += 1;
-      if (fallback.length >= 3) break;
-    }
-    return { game, players: fallback };
+    return { game, players: picked.length >= 2 ? picked.slice(0, 4) : game.players.slice(0, 3) };
   }).filter((item) => item.players.length >= 2).sort((a, b) => b.players.reduce((sum, player) => sum + points(player), 0) - a.players.reduce((sum, player) => sum + points(player), 0)).slice(0, 8), [games]);
 
   const save = (stack: Omit<FavoriteStack, "id" | "slateId">) => {
-    if (stack.kind === "players") {
-      const playersById = new Map(players.map((player) => [player.id, player]));
-      const selected = stack.playerIds.map((id) => playersById.get(id)).filter(Boolean) as Player[];
-      const segmentsOf = (player: Player) => player.position.split("/").map((segment) => segment.trim().toUpperCase());
-      if (selected.filter((player) => segmentsOf(player).includes("QB")).length > 1) { setNotice({ type: "error", message: "A stack can include only one QB." }); return; }
-      if (selected.filter((player) => segmentsOf(player).some((segment) => ["DST", "DEF", "D"].includes(segment))).length > 1) { setNotice({ type: "error", message: "A stack can include only one defense." }); return; }
-    }
-    createFavorite.mutate(stack, { onSuccess: () => setNotice({ type: "success", message: `Saved ${stack.name}. It is ready for Sim.` }), onError: (error) => setNotice({ type: "error", message: error.message }) });
+    createFavorite.mutate(stack, { onSuccess: () => setNotice(`Saved ${stack.name}. It is ready for Sim.`), onError: (error) => setNotice(error.message) });
   };
   const builderGame = games.find((game) => game.key === builderGameKey);
   const builderPlayers = builderGame?.players.filter((player) => selectedIds.includes(player.id)) ?? [];
@@ -120,7 +115,7 @@ export default function TopStacks() {
     </section>
 
     <main className="container mx-auto px-4 py-8 md:py-10">
-      {notice && <div className={`mb-6 flex items-center justify-between rounded-xl border px-4 py-3 text-sm font-bold ${notice.type === "error" ? "border-rose-500/30 bg-rose-500/10 text-rose-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"}`}><span>{notice.message}</span><button onClick={() => setNotice(null)} className={notice.type === "error" ? "text-rose-300" : "text-emerald-300"}>Dismiss</button></div>}
+      {notice && <div className="mb-6 flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-bold text-emerald-300"><span>{notice}</span><button onClick={() => setNotice("")} className="text-emerald-300">Dismiss</button></div>}
       {!slatesLoading && !slateId && <Empty title="No classic slates available" detail="Top Stacks is available when a classic slate is on the board." />}
       {slateId && <div className="grid gap-8 xl:grid-cols-[1fr_360px]">
         <div className="space-y-8">
@@ -143,7 +138,7 @@ export default function TopStacks() {
             {builderProblem && <p className="mt-2 text-xs font-bold text-rose-300">{builderProblem}</p>}
           </div>
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5"><div className="mb-4 flex items-center justify-between"><div><div className="text-[10px] font-black uppercase tracking-[.18em] text-emerald-400">Your slate plan</div><h2 className="mt-1 font-black text-white">Favorites</h2></div><span className="rounded-full bg-slate-800 px-2 py-1 text-xs font-black text-slate-400">{favorites.length}</span></div>
-            {favoritesLoading ? <div className="space-y-3"><div className="h-12 animate-pulse rounded bg-slate-800" /><div className="h-12 animate-pulse rounded bg-slate-800" /></div> : favoritesError ? <p className="text-sm text-rose-300">Saved stacks could not be loaded.</p> : favorites.length === 0 ? <p className="py-5 text-center text-sm leading-6 text-slate-500">Star a game or save an exact stack to send it to Sim.</p> : <div className="space-y-2">{favorites.map((favorite) => <div key={favorite.id} className="group flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><Users className="h-4 w-4 shrink-0 text-emerald-400" /><div className="min-w-0 flex-1"><div className="truncate text-xs font-black text-slate-200">{favorite.name}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{favorite.kind === "game" ? "Game" : `${favorite.playerIds.length}-player stack`}</div></div><button onClick={() => deleteFavorite.mutate(favorite.id, { onError: (error) => setNotice({ type: "error", message: error.message }) })} className="p-1 text-slate-500 hover:text-rose-400" aria-label={`Remove ${favorite.name}`}><Trash2 className="h-4 w-4" /></button></div>)}</div>}
+            {favoritesLoading ? <div className="space-y-3"><div className="h-12 animate-pulse rounded bg-slate-800" /><div className="h-12 animate-pulse rounded bg-slate-800" /></div> : favoritesError ? <p className="text-sm text-rose-300">Saved stacks could not be loaded.</p> : favorites.length === 0 ? <p className="py-5 text-center text-sm leading-6 text-slate-500">Star a game or save an exact stack to send it to Sim.</p> : <div className="space-y-2">{favorites.map((favorite) => <div key={favorite.id} className="group flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3"><Users className="h-4 w-4 shrink-0 text-emerald-400" /><div className="min-w-0 flex-1"><div className="truncate text-xs font-black text-slate-200">{favorite.name}</div><div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{favorite.kind === "game" ? "Game" : `${favorite.playerIds.length}-player stack`}{favorite.lineupPercent != null ? ` · ${favorite.lineupPercent}% of lineups` : ""}</div></div><div className="flex shrink-0 items-center gap-1"><input type="number" min={1} max={100} placeholder="-%" defaultValue={favorite.lineupPercent ?? ""} className="w-12 rounded border border-slate-800 bg-slate-900 px-1 py-1 text-center text-[11px] font-bold text-slate-200 outline-none focus:border-emerald-500" aria-label={`Lineup percent for ${favorite.name}`} onBlur={(event) => { const value = event.currentTarget.value.trim(); const lineupPercent = value === "" ? null : Number(value); if (lineupPercent !== null && (!Number.isInteger(lineupPercent) || lineupPercent < 1 || lineupPercent > 100)) { event.currentTarget.value = favorite.lineupPercent ?? ""; return; } if (lineupPercent === (favorite.lineupPercent ?? null)) return; updateFavoritePercent.mutate({ id: favorite.id, lineupPercent }, { onError: (error) => setNotice(error.message) }); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span className="text-[10px] font-bold text-slate-500">%</span></div><button onClick={() => deleteFavorite.mutate(favorite.id, { onError: (error) => setNotice(error.message) })} className="p-1 text-slate-500 hover:text-rose-400" aria-label={`Remove ${favorite.name}`}><Trash2 className="h-4 w-4" /></button></div>)}</div>}
             {favorites.length > 0 && selectedSlate && <Link href={`/optimizer-pro/${selectedSlate.id}?useFavoriteStacks=1`} className="mt-5 flex h-11 items-center justify-center gap-2 rounded-lg border border-emerald-500/50 text-sm font-black text-emerald-300 transition-colors hover:bg-emerald-500/10">Use favorites in Sim <ArrowRight className="h-4 w-4" /></Link>}
           </div>
         </aside>
